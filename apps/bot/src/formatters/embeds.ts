@@ -1,0 +1,227 @@
+import { EmbedBuilder } from "discord.js";
+import { API_ERROR_CODES, formatMinutesAsDuration, formatMinutesAsHours } from "@hiraiya/core";
+import {
+  BotApiError,
+  type BotCorrectionResponse,
+  type BotProgressResponse,
+  type BotTimeInResponse,
+  type BotTimeOutResponse,
+} from "../api/client";
+
+const COLORS = {
+  SLATE: 0x354d5c,
+  ORANGE: 0xf47721,
+  SUCCESS: 0x1f7a4c,
+  WARNING: 0xb45309,
+  DANGER: 0xb91c1c,
+} as const;
+
+export function formatTimeInEmbed(res: BotTimeInResponse): EmbedBuilder {
+  const embed = new EmbedBuilder()
+    .setColor(res.requiresSupervisorApproval ? COLORS.WARNING : COLORS.SUCCESS)
+    .setTitle("Time In Recorded")
+    .addFields(
+      { name: "Attendance Date", value: res.session.attendanceDate, inline: true },
+      { name: "Start Timestamp", value: res.session.startTimestamp, inline: true },
+      { name: "Session ID", value: res.session.sessionId, inline: true },
+    )
+    .setFooter({ text: "HIRAIYA Attendance · Private Confirmation" });
+
+  if (res.requiresSupervisorApproval) {
+    embed.setDescription(
+      "Your session is active. Because today is a weekend or non-working holiday, hours will require supervisor approval before being credited.",
+    );
+  } else {
+    embed.setDescription("Your attendance session is now active. Remember to click **Time Out** when you finish.");
+  }
+
+  return embed;
+}
+
+export function formatTimeOutEmbed(res: BotTimeOutResponse): EmbedBuilder {
+  const isPending = res.session.status === "PENDING_APPROVAL";
+  const todaySummary = res.dailySummaries.find(
+    (d) => d.attendanceDate === res.session.attendanceDate,
+  );
+
+  const embed = new EmbedBuilder()
+    .setColor(isPending ? COLORS.WARNING : COLORS.SUCCESS)
+    .setTitle(isPending ? "Time Out Recorded · Pending Approval" : "Time Out Recorded")
+    .addFields(
+      { name: "Time In", value: res.session.startTimestamp, inline: true },
+      { name: "Time Out", value: res.session.endTimestamp ?? "—", inline: true },
+      {
+        name: "Session Duration",
+        value:
+          res.session.durationMinutes !== null
+            ? formatMinutesAsDuration(res.session.durationMinutes)
+            : "—",
+        inline: true,
+      },
+    )
+    .setFooter({ text: "HIRAIYA Attendance · Private Confirmation" });
+
+  if (todaySummary) {
+    embed.addFields(
+      {
+        name: "Daily Rendered",
+        value: `${formatMinutesAsHours(todaySummary.totalRenderedMinutes)} h`,
+        inline: true,
+      },
+      {
+        name: "Daily Break",
+        value: `${formatMinutesAsHours(todaySummary.breakDeductionMinutes)} h`,
+        inline: true,
+      },
+      {
+        name: "Daily Credited",
+        value: `${formatMinutesAsHours(todaySummary.creditedMinutes)} h`,
+        inline: true,
+      },
+    );
+  }
+
+  if (isPending) {
+    embed.setDescription(
+      "Your weekend or holiday session has been saved as **Pending Supervisor Approval** and is not yet included in credited hours.",
+    );
+  }
+
+  return embed;
+}
+
+export function formatProgressEmbed(res: BotProgressResponse): EmbedBuilder {
+  const p = res.progress;
+  const isCompleted = p !== null && p.remainingMinutes === 0;
+
+  const embed = new EmbedBuilder()
+    .setColor(isCompleted ? COLORS.ORANGE : COLORS.SLATE)
+    .setTitle(isCompleted ? "Internship Requirement Fulfilled" : "My Internship Progress")
+    .setFooter({ text: `HIRAIYA Attendance · ${res.fullName}` });
+
+  if (!p) {
+    embed.setDescription(
+      "No completed attendance summaries recorded yet. Click **Time In** to start your first session.",
+    );
+    return embed;
+  }
+
+  embed.addFields(
+    { name: "Required Hours", value: `${formatMinutesAsHours(p.requiredMinutes)} h`, inline: true },
+    {
+      name: "Credited Hours",
+      value: `${formatMinutesAsHours(p.totalCreditedMinutes)} h`,
+      inline: true,
+    },
+    {
+      name: "Remaining Hours",
+      value: `${formatMinutesAsHours(p.remainingMinutes)} h`,
+      inline: true,
+    },
+    { name: "Completion", value: `${p.completionPercent.toFixed(1)}%`, inline: true },
+    {
+      name: "Projected Completion",
+      value: isCompleted ? "Completed" : (p.projectedCompletionDate ?? "Pending"),
+      inline: true,
+    },
+    {
+      name: "Active Session",
+      value: res.activeSession ? `Active since ${res.activeSession.startTimestamp}` : "None",
+      inline: true,
+    },
+  );
+
+  const notices: string[] = [];
+  if (isCompleted) {
+    notices.push("Congratulations — you have fulfilled your required credited internship hours.");
+  }
+  if (p.flaggedSessionsCount > 0) {
+    notices.push(
+      `Warning: You have **${p.flaggedSessionsCount}** flagged session(s) missing a Time Out. Submit a correction request so your supervisor can review.`,
+    );
+  }
+  if (notices.length > 0) {
+    embed.setDescription(notices.join("\n"));
+  }
+
+  return embed;
+}
+
+export function formatCorrectionConfirmationEmbed(res: BotCorrectionResponse): EmbedBuilder {
+  return new EmbedBuilder()
+    .setColor(COLORS.SLATE)
+    .setTitle("Correction Request Submitted")
+    .setDescription(
+      "Your request has been queued for your assigned supervisor. Attendance records are updated only after supervisor review.",
+    )
+    .addFields(
+      { name: "Request ID", value: res.request.requestId, inline: true },
+      { name: "Attendance Date", value: res.request.attendanceDate, inline: true },
+      { name: "Status", value: res.request.status, inline: true },
+    )
+    .setFooter({ text: "HIRAIYA Attendance · Private Confirmation" });
+}
+
+/**
+ * Centralized error translator mapping backend ApiErrorCode values to concise,
+ * actionable user-facing Discord messages without leaking internal details.
+ */
+export function formatBotErrorEmbed(err: unknown): EmbedBuilder {
+  let title = "Unable to Complete Request";
+  let description =
+    "The attendance service is temporarily unavailable. Please try again in a moment.";
+  let color: number = COLORS.DANGER;
+
+  if (err instanceof BotApiError) {
+    switch (err.code) {
+      case API_ERROR_CODES.DUPLICATE_TIME_IN:
+        title = "Active Session Already Open";
+        description =
+          "You already have an active attendance session. Click **Time Out** to close it first, or submit a correction request.";
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.NO_ACTIVE_SESSION:
+        title = "No Active Session Found";
+        description =
+          "No active attendance session was found to close. Click **Time In** first, or submit a correction request if you missed a clock-in.";
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.UNRESOLVED_FLAGGED_SESSION:
+        title = "Previous Session Requires Correction";
+        description =
+          "Your previous attendance session is flagged for a missing Time Out. Submit a **Request Correction** or contact your supervisor before clocking in again.";
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.UNREGISTERED_DISCORD_USER:
+        title = "Account Not Registered";
+        description =
+          "Your Discord account is not registered as an active HIRAIYA intern. Contact your HIRAIYA Administrator to provision access.";
+        break;
+      case API_ERROR_CODES.RATE_LIMITED:
+        title = "Too Many Requests";
+        description = "You are sending requests too quickly. Please wait a few seconds and try again.";
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.VALIDATION_ERROR:
+        title = "Invalid Request Details";
+        description = err.message;
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.IDEMPOTENCY_CONFLICT:
+        title = "Duplicate Request Conflict";
+        description =
+          "This request could not be processed because a conflicting operation was already recorded.";
+        color = COLORS.WARNING;
+        break;
+      default:
+        description =
+          "The attendance service is temporarily unavailable. Please try again shortly.";
+    }
+  }
+
+  return new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .setDescription(description)
+    .setFooter({ text: "HIRAIYA Attendance · Private Notice" });
+}

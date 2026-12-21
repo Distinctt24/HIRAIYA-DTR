@@ -1,0 +1,198 @@
+import { NextResponse } from "next/server";
+import { API_ERROR_CODES } from "@hiraiya/core";
+import {
+  OAUTH_STATE_COOKIE_NAME,
+  RATE_LIMIT_RULES,
+  SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
+  buildCookieOptions,
+  constantTimeEqual,
+  extractClientIp,
+  getAppRuntime,
+  getCookieFromRequest,
+  jsonError,
+  resolveAuthorizedRedirectPath,
+  signSessionToken,
+  verifyOAuthStateToken,
+} from "@/lib/auth";
+import type { AuthErrorCode } from "@/lib/auth/auth-errors";
+import { SheetsDataError } from "@/lib/sheets/errors";
+
+function isBrowserNavigation(request: Request): boolean {
+  const accept = request.headers.get("accept") ?? "";
+  return accept.includes("text/html");
+}
+
+function redirectLoginWithError(
+  appBaseUrl: string,
+  errorCode: AuthErrorCode,
+  secureCookies: boolean,
+): NextResponse {
+  const res = NextResponse.redirect(`${appBaseUrl}/login?error=${errorCode}`, { status: 302 });
+  res.headers.set("Cache-Control", "no-store, private");
+  res.cookies.set(
+    OAUTH_STATE_COOKIE_NAME,
+    "",
+    buildCookieOptions({ maxAge: 0, secure: secureCookies }),
+  );
+  return res;
+}
+
+export async function GET(request: Request) {
+  const browserRequest = isBrowserNavigation(request);
+
+  try {
+    const runtime = getAppRuntime();
+    const clientIp = extractClientIp(request, runtime.authConfig.trustedProxyCount);
+    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.OAUTH_CALLBACK, clientIp, runtime.nowMs());
+
+    const url = new URL(request.url);
+    const providerError = url.searchParams.get("error")?.trim();
+    if (providerError) {
+      if (browserRequest) {
+        const mapped: AuthErrorCode =
+          providerError === "access_denied" ? "oauth_cancelled" : "oauth_failed";
+        return redirectLoginWithError(
+          runtime.authConfig.appBaseUrl,
+          mapped,
+          runtime.authConfig.secureCookies,
+        );
+      }
+      throw new SheetsDataError({
+        code: API_ERROR_CODES.UNAUTHORIZED,
+        message: "Discord OAuth2 authorization was denied or failed.",
+        statusCode: 400,
+      });
+    }
+
+    const code = url.searchParams.get("code")?.trim();
+    const stateParam = url.searchParams.get("state")?.trim();
+    const stateCookie = getCookieFromRequest(request, OAUTH_STATE_COOKIE_NAME);
+
+    if (!code || !stateParam || !stateCookie) {
+      if (browserRequest) {
+        return redirectLoginWithError(
+          runtime.authConfig.appBaseUrl,
+          "oauth_expired",
+          runtime.authConfig.secureCookies,
+        );
+      }
+      throw new SheetsDataError({
+        code: API_ERROR_CODES.UNAUTHORIZED,
+        message: "Missing OAuth2 authorization code or state.",
+        statusCode: 400,
+      });
+    }
+
+    const verifiedState = await verifyOAuthStateToken(
+      stateCookie,
+      runtime.authConfig.sessionSecret,
+      new Date(runtime.nowMs()),
+    );
+    if (!verifiedState || !constantTimeEqual(verifiedState.state, stateParam)) {
+      if (browserRequest) {
+        return redirectLoginWithError(
+          runtime.authConfig.appBaseUrl,
+          "oauth_expired",
+          runtime.authConfig.secureCookies,
+        );
+      }
+      throw new SheetsDataError({
+        code: API_ERROR_CODES.UNAUTHORIZED,
+        message: "Invalid or expired OAuth2 state.",
+        statusCode: 400,
+      });
+    }
+
+    if (!runtime.oauthStateStore.consumeOnce(verifiedState.state, runtime.nowMs())) {
+      if (browserRequest) {
+        return redirectLoginWithError(
+          runtime.authConfig.appBaseUrl,
+          "oauth_expired",
+          runtime.authConfig.secureCookies,
+        );
+      }
+      throw new SheetsDataError({
+        code: API_ERROR_CODES.UNAUTHORIZED,
+        message: "OAuth2 state has already been used.",
+        statusCode: 400,
+      });
+    }
+
+    let discordUser;
+    try {
+      discordUser = await runtime.discordOAuth.exchangeCodeForUser({
+        code,
+        codeVerifier: verifiedState.codeVerifier,
+      });
+    } catch (exchangeErr) {
+      if (browserRequest) {
+        return redirectLoginWithError(
+          runtime.authConfig.appBaseUrl,
+          "oauth_failed",
+          runtime.authConfig.secureCookies,
+        );
+      }
+      throw exchangeErr;
+    }
+
+    const profile = await runtime.users.findByDiscordUserId(discordUser.id);
+    if (!profile || profile.status !== "ACTIVE") {
+      const denied = NextResponse.redirect(`${runtime.authConfig.appBaseUrl}/unauthorized`, {
+        status: 302,
+      });
+      denied.cookies.set(
+        OAUTH_STATE_COOKIE_NAME,
+        "",
+        buildCookieOptions({ maxAge: 0, secure: runtime.authConfig.secureCookies }),
+      );
+      denied.headers.set("Cache-Control", "no-store, private");
+      return denied;
+    }
+
+    const sessionToken = await signSessionToken(
+      { sub: profile.internId, discordUserId: profile.discordUserId },
+      runtime.authConfig.sessionSecret,
+      Math.floor(runtime.nowMs() / 1000),
+    );
+
+    const targetPath = resolveAuthorizedRedirectPath(verifiedState.redirectTo, profile.role);
+    const response = NextResponse.redirect(`${runtime.authConfig.appBaseUrl}${targetPath}`, {
+      status: 302,
+    });
+    response.headers.set("Cache-Control", "no-store, private");
+    response.cookies.set(
+      OAUTH_STATE_COOKIE_NAME,
+      "",
+      buildCookieOptions({ maxAge: 0, secure: runtime.authConfig.secureCookies }),
+    );
+    response.cookies.set(
+      SESSION_COOKIE_NAME,
+      sessionToken,
+      buildCookieOptions({
+        maxAge: SESSION_MAX_AGE_SECONDS,
+        secure: runtime.authConfig.secureCookies,
+      }),
+    );
+
+    return response;
+  } catch (err) {
+    if (browserRequest) {
+      try {
+        const runtime = getAppRuntime();
+        const code: AuthErrorCode =
+          err instanceof SheetsDataError && err.code === API_ERROR_CODES.STORAGE_UNAVAILABLE
+            ? "service_unavailable"
+            : "oauth_failed";
+        return redirectLoginWithError(
+          runtime.authConfig.appBaseUrl,
+          code,
+          runtime.authConfig.secureCookies,
+        );
+      } catch {
+        return jsonError(err);
+      }
+    }
+    return jsonError(err);
+  }
+}

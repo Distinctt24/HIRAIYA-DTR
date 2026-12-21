@@ -1,0 +1,27 @@
+{
+  "name": "hiraiya-dtr",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HIRAIYA Internship Attendance Management System (Team Takumi)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=24.0.0 <25.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev:web": "npm run dev --workspace=@hiraiya/web",
+    "dev:bot": "npm run dev --workspace=@hiraiya/bot",
+    "build": "npm run build --workspace=@hiraiya/core && npm run build --workspace=@hiraiya/web && npm run build --workspace=@hiraiya/bot",
+    "typecheck": "npm run typecheck --workspace=@hiraiya/core && npm run typecheck --workspace=@hiraiya/web && npm run typecheck --workspace=@hiraiya/bot",
+    "lint": "npm run lint --workspace=@hiraiya/web",
+    "test": "npm run test --workspace=@hiraiya/core && npm run test --workspace=@hiraiya/web && npm run test --workspace=@hiraiya/bot",
+    "format:check": "prettier --check \"packages/**/*.{ts,tsx,json}\" \"apps/**/*.{ts,tsx,css,json}\" \"docs/**/*.md\""
+  },
+  "devDependencies": {
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2"
+  }
+}

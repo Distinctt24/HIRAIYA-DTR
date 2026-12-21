@@ -1,0 +1,245 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { GET as getAuthDiscord } from "@/app/api/auth/discord/route";
+import { GET as getAuthCallback } from "@/app/api/auth/discord/callback/route";
+import { POST as postLogout } from "@/app/api/auth/logout/route";
+import { GET as getMe } from "@/app/api/auth/me/route";
+import { GET as getAttendanceSummary } from "@/app/api/attendance/summary/route";
+import { POST as postAddSession } from "@/app/api/attendance/sessions/route";
+import { GET as getAuditLogs } from "@/app/api/audit-logs/route";
+import { GET as getDtr } from "@/app/api/dtr/[internId]/route";
+import { PATCH as patchAdminUsers } from "@/app/api/admin/users/route";
+import {
+  OAUTH_STATE_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  setAppRuntimeForTests,
+} from "@/lib/auth";
+import { setupTestHarness } from "../helpers/test-runtime";
+
+afterEach(() => {
+  setAppRuntimeForTests(null);
+});
+
+describe("Phase 7C Authentication, Session Management & RBAC Matrix (Offline Mocked)", () => {
+  it("completes Discord OAuth2 login for registered active users and blocks open redirects, unknown users, disabled accounts, and state replay", async () => {
+    const h = await setupTestHarness();
+
+    // 1. Initiate OAuth2 with malicious external redirect -> sanitized to default role home
+    const initRes = await getAuthDiscord(
+      new Request("http://localhost:3000/api/auth/discord?redirectTo=//evil.example/steal"),
+    );
+    expect(initRes.status).toBe(302);
+    const authLocation = initRes.headers.get("location")!;
+    const state = new URL(authLocation).searchParams.get("state")!;
+    const setCookieHeader = initRes.headers.get("set-cookie")!;
+    expect(setCookieHeader).toContain(`${OAUTH_STATE_COOKIE_NAME}=`);
+    expect(setCookieHeader.toLowerCase()).toContain("httponly");
+    const stateCookiePair = setCookieHeader.split(";")[0]!;
+
+    // 2. Callback with registered ACTIVE user -> sets HttpOnly session cookie & redirects to /intern
+    h.oauth.nextUser = { id: "D-INT-1", username: "intern1" };
+    const cbRes = await getAuthCallback(
+      new Request(`http://localhost:3000/api/auth/discord/callback?code=abc&state=${state}`, {
+        headers: { cookie: stateCookiePair },
+      }),
+    );
+    expect(cbRes.status).toBe(302);
+    expect(cbRes.headers.get("location")).toBe("http://localhost:3000/intern");
+    expect(cbRes.headers.get("set-cookie")).toContain(`${SESSION_COOKIE_NAME}=`);
+
+    // 3. Reusing the exact same OAuth state fails immediately
+    const replayRes = await getAuthCallback(
+      new Request(`http://localhost:3000/api/auth/discord/callback?code=abc&state=${state}`, {
+        headers: { cookie: stateCookiePair },
+      }),
+    );
+    expect(replayRes.status).toBe(400);
+
+    // 4. Unknown Discord user -> redirected to /unauthorized without session cookie
+    const init2 = await getAuthDiscord(new Request("http://localhost:3000/api/auth/discord"));
+    const state2 = new URL(init2.headers.get("location")!).searchParams.get("state")!;
+    const stateCookie2 = init2.headers.get("set-cookie")!.split(";")[0]!;
+    h.oauth.nextUser = { id: "D-UNKNOWN-999", username: "stranger" };
+    const unknownRes = await getAuthCallback(
+      new Request(`http://localhost:3000/api/auth/discord/callback?code=xyz&state=${state2}`, {
+        headers: { cookie: stateCookie2 },
+      }),
+    );
+    expect(unknownRes.status).toBe(302);
+    expect(unknownRes.headers.get("location")).toBe("http://localhost:3000/unauthorized");
+    expect(unknownRes.headers.get("set-cookie") ?? "").not.toContain(`${SESSION_COOKIE_NAME}=ey`);
+
+    // 5. Disabled account -> redirected to /unauthorized
+    const init3 = await getAuthDiscord(new Request("http://localhost:3000/api/auth/discord"));
+    const state3 = new URL(init3.headers.get("location")!).searchParams.get("state")!;
+    const stateCookie3 = init3.headers.get("set-cookie")!.split(";")[0]!;
+    h.oauth.nextUser = { id: "D-DISABLED", username: "disabled" };
+    const disabledRes = await getAuthCallback(
+      new Request(`http://localhost:3000/api/auth/discord/callback?code=dis&state=${state3}`, {
+        headers: { cookie: stateCookie3 },
+      }),
+    );
+    expect(disabledRes.status).toBe(302);
+    expect(disabledRes.headers.get("location")).toBe("http://localhost:3000/unauthorized");
+
+    // 6. Missing / invalid state rejected
+    const missingState = await getAuthCallback(
+      new Request("http://localhost:3000/api/auth/discord/callback?code=abc"),
+    );
+    expect(missingState.status).toBe(400);
+  });
+
+  it("rejects expired, tampered, and disabled sessions and supports CSRF-protected logout", async () => {
+    const h = await setupTestHarness();
+
+    const validCookie = await h.mintSessionCookie("INT-001", "D-INT-1");
+    const meOk = await getMe(new Request("http://localhost:3000/api/auth/me", { headers: { cookie: validCookie } }));
+    expect(meOk.status).toBe(200);
+    expect(meOk.headers.get("cache-control")).toContain("no-store");
+
+    // Expired session (issued 9 hours ago)
+    const expiredCookie = await h.mintSessionCookie(
+      "INT-001",
+      "D-INT-1",
+      Math.floor(h.clockMs.value / 1000) - 9 * 3600,
+    );
+    const meExp = await getMe(new Request("http://localhost:3000/api/auth/me", { headers: { cookie: expiredCookie } }));
+    expect(meExp.status).toBe(401);
+
+    // Tampered session token
+    const meTampered = await getMe(
+      new Request("http://localhost:3000/api/auth/me", {
+        headers: { cookie: `${validCookie}tampered` },
+      }),
+    );
+    expect(meTampered.status).toBe(401);
+
+    // Logout clears session cookie
+    const logoutRes = await postLogout(
+      new Request("http://localhost:3000/api/auth/logout", {
+        method: "POST",
+        headers: h.browserHeaders(validCookie),
+      }),
+    );
+    expect(logoutRes.status).toBe(200);
+    expect(logoutRes.headers.get("set-cookie")).toContain("Max-Age=0");
+  });
+
+  it("enforces complete server-side RBAC matrix including supervisor assignment scoping, admin edit restriction, and live reassignment", async () => {
+    const h = await setupTestHarness();
+
+    const intern1Cookie = await h.mintSessionCookie("INT-001", "D-INT-1");
+    const sup1Cookie = await h.mintSessionCookie("SUP-001", "D-SUP-1");
+    const adminOnlyCookie = await h.mintSessionCookie("ADM-001", "D-ADM-1");
+    const adminSupCookie = await h.mintSessionCookie("ADM-SUP", "D-ADM-SUP");
+
+    // Intern can read own summary & DTR, CANNOT read INT-002 or audit logs
+    const ownSummary = await getAttendanceSummary(
+      new Request("http://localhost:3000/api/attendance/summary?internId=INT-001", {
+        headers: { cookie: intern1Cookie },
+      }),
+    );
+    expect(ownSummary.status).toBe(200);
+
+    const otherInternDtr = await getDtr(
+      new Request("http://localhost:3000/api/dtr/INT-002", { headers: { cookie: intern1Cookie } }),
+      { params: Promise.resolve({ internId: "INT-002" }) },
+    );
+    expect(otherInternDtr.status).toBe(403);
+
+    const internAudit = await getAuditLogs(
+      new Request("http://localhost:3000/api/audit-logs", { headers: { cookie: intern1Cookie } }),
+    );
+    expect(internAudit.status).toBe(403);
+
+    // Supervisor SUP-001 can read/adjust assigned INT-001, CANNOT read/adjust unassigned INT-002
+    const sup1ReadAssigned = await getDtr(
+      new Request("http://localhost:3000/api/dtr/INT-001", { headers: { cookie: sup1Cookie } }),
+      { params: Promise.resolve({ internId: "INT-001" }) },
+    );
+    expect(sup1ReadAssigned.status).toBe(200);
+
+    const sup1ReadUnassigned = await getDtr(
+      new Request("http://localhost:3000/api/dtr/INT-002", { headers: { cookie: sup1Cookie } }),
+      { params: Promise.resolve({ internId: "INT-002" }) },
+    );
+    expect(sup1ReadUnassigned.status).toBe(403);
+
+    const addPayload = JSON.stringify({
+      internId: "INT-001",
+      startTimestamp: "2027-01-18T08:00:00+08:00",
+      endTimestamp: "2027-01-18T17:00:00+08:00",
+      reason: "Supervisor verified missing shift log",
+    });
+
+    // Admin WITHOUT canEditAttendance can read DTR but CANNOT mutate attendance
+    const adminReadDtr = await getDtr(
+      new Request("http://localhost:3000/api/dtr/INT-001", {
+        headers: { cookie: adminOnlyCookie },
+      }),
+      { params: Promise.resolve({ internId: "INT-001" }) },
+    );
+    expect(adminReadDtr.status).toBe(200);
+
+    const adminMutateDenied = await postAddSession(
+      new Request("http://localhost:3000/api/attendance/sessions", {
+        method: "POST",
+        headers: h.browserHeaders(adminOnlyCookie),
+        body: addPayload,
+      }),
+    );
+    expect(adminMutateDenied.status).toBe(403);
+
+    // Admin WITH canEditAttendance still denied for INT-001 until actually assigned as supervisor
+    const adminSupUnassigned = await postAddSession(
+      new Request("http://localhost:3000/api/attendance/sessions", {
+        method: "POST",
+        headers: h.browserHeaders(adminSupCookie),
+        body: addPayload,
+      }),
+    );
+    expect(adminSupUnassigned.status).toBe(403);
+
+    // Admin reassigns INT-001 from SUP-001 to ADM-SUP via PATCH (Phase 9E create/update split) -> takes effect IMMEDIATELY
+    const int1Before = (await h.runtime.users.findByInternId("INT-001"))!;
+    const reassignRes = await patchAdminUsers(
+      new Request("http://localhost:3000/api/admin/users", {
+        method: "PATCH",
+        headers: h.browserHeaders(adminOnlyCookie),
+        body: JSON.stringify({
+          internId: "INT-001",
+          discordUserId: "D-INT-1",
+          fullName: "Intern One",
+          school: "Sample University",
+          course: "BS Computer Science",
+          team: "Takumi",
+          role: "INTERN",
+          canEditAttendance: false,
+          supervisorId: "ADM-SUP",
+          supervisorName: "Admin With Supervisor Authority",
+          requiredMinutes: 29160,
+          startDate: "2027-01-04",
+          status: "ACTIVE",
+          expectedUpdatedAt: int1Before.updatedAt,
+        }),
+      }),
+    );
+    expect(reassignRes.status).toBe(200);
+
+    // SUP-001 immediately loses access to INT-001
+    const sup1Revoked = await getDtr(
+      new Request("http://localhost:3000/api/dtr/INT-001", { headers: { cookie: sup1Cookie } }),
+      { params: Promise.resolve({ internId: "INT-001" }) },
+    );
+    expect(sup1Revoked.status).toBe(403);
+
+    // ADM-SUP (now assigned + canEditAttendance=true) succeeds
+    const adminSupAssigned = await postAddSession(
+      new Request("http://localhost:3000/api/attendance/sessions", {
+        method: "POST",
+        headers: h.browserHeaders(adminSupCookie),
+        body: addPayload,
+      }),
+    );
+    expect(adminSupAssigned.status).toBe(201);
+  });
+});

@@ -1,0 +1,30 @@
+# HIRAIYA — Management Policy & Architecture Decisions Checklist
+
+**Date:** December 21, 2026 (Reconciled at Phase 10C)  
+**Purpose:** Single consolidated decision register for HIRAIYA Team Takumi management prior to production cutover. No management decision below is assumed approved until explicitly signed off.
+
+## 1. Management Policy Decisions (`M-01`–`M-07`)
+
+| ID | Decision Topic | Current Provisional Behavior | Recommended Option | Status |
+|---|---|---|---|---|
+| **M-01** | **Interim Policies `POL-06`–`POL-11`** | Fixed 1h daily break once/day; overnight attributed to start date; weekend/holiday requires supervisor approval; 16h stale open flag; dynamic projected end; flagged session blocks new Time In. | **Confirm `POL-06`–`POL-11` as official policy** (or specify modifications). | **`BLOCKED — MANAGEMENT DECISION`** |
+| **M-02** | **Historical Holiday Modification Protection** | `PUT /api/admin/holidays` can change past dates to `OFF`; pure offline impact evaluator implemented in Phase 9E. | **Option A (Recommended MVP):** Block ordinary holiday edits on past dates that already have attendance; require explicit historical adjustment. | **`BLOCKED — MANAGEMENT DECISION`** |
+| **M-03** | **Individual Request-Letter Workflow** (`Dec 28/29` off, `Dec 30` work) | Out of current 8-tab schema; system never fabricates leave credits or approvals. | **Keep manual/external for MVP** OR authorize a dedicated post-MVP request-letter tab & workflow. | **`BLOCKED — MANAGEMENT DECISION`** |
+| **M-04** | **Supervisor-Created Non-Working-Day Attendance** | Supervisor `ADD_SESSION` creates `ADJUSTED` sessions directly. | **Confirm** that supervisor-authored sessions on weekends/holidays count as supervisor-approved. | **`BLOCKED — MANAGEMENT DECISION`** |
+| **M-05** | **Pre-Start-Date Attendance Adjustments** | Currently permitted by `validateSupervisorAdjustment`. | **Restrict** adjustments prior to `intern.startDate` unless explicitly permitted by supervisor override. | **`BLOCKED — MANAGEMENT DECISION`** |
+| **M-06** | **Official Production Internship Calendar** | Baseline Dec 14, 2026 – Mar 16, 2027 (`61` days / `486` hrs, Feb 25 working, Mar 10 tentative Eid'l Fitr). | **Confirm official Philippine 2027 proclamation dates** and authorize production calendar seeding. | **`BLOCKED — MANAGEMENT DECISION`** |
+| **M-07** | **DTR Certification and Signatories** | Uses provisional statement from `HIRAIYA_Internship_DTR_Print_Ready.html` + Intern & Assigned Supervisor lines. | **Approve official wording/titles** and authorize setting `HIRAIYA_ENVIRONMENT=production` + `HIRAIYA_OFFICIAL_PRODUCTION_REPORTING=APPROVED` in production only. | **`BLOCKED — MANAGEMENT DECISION`** |
+
+## 2. Separate Operational & Security Governance Decisions (`M-08`, `M-09`)
+
+| ID | Decision Topic | Current Baseline | Recommended Option | Status |
+|---|---|---|---|---|
+| **M-08** | **Data & Backup Retention Policy** | Nightly private Google Drive backup script proposes 30-day rolling retention (`BACKUP_AND_RESTORE_RUNBOOK.md`). | **Approve 30-day rolling daily backups** plus manual pre-migration snapshots, with archive policy after cohort completion. | **`BLOCKED — MANAGEMENT DECISION`** |
+| **M-09** | **Residual Security Advisory Disposition** | Direct PROD advisory (`zod@4.6.7`) resolved. `6` transitive PROD advisories remain (`postcss <=8.5.22` build-time via `next`; `uuid <11.1.1` internal SDK correlation via `googleapis`) + `3` dev-only (`vitest`/`tinypool`). | **Document non-exploitable risk assessment** for MVP cutover and schedule controlled major framework/SDK upgrades (`next@16`, `googleapis@191`) in a dedicated maintenance window, OR hold cutover until upgraded. | **`BLOCKED — MANAGEMENT DECISION`** |
+
+## 3. Completed Architecture Decisions (Implemented & Verified)
+
+| ID | Architecture Decision | Status |
+|---|---|---|
+| **A-01** | **8th Tab: `Admin Audit Logs`** (`PROP-ARCH-01`) | **IMPLEMENTED & VERIFIED** (Phase 9E offline + Phase 10A live on `HIRAIYA DTR — TEST`) |
+| **A-02** | **Optimistic Concurrency & `POST` Create-Only / `PATCH` Update-Only** (`PROP-ARCH-02`, `PROP-ARCH-03`) | **IMPLEMENTED & VERIFIED** (Phase 9E & Phase 10A offline) |

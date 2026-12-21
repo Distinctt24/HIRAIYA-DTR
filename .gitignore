@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+.next/
+dist/
+out/
+.turbo/
+*.tsbuildinfo
+
+# Environment files (never commit populated env files or secrets)
+.env
+.env.local
+.env.*
+!.env.example
+!.env.production.example
+
+# Keys, certificates & local backups
+*.pem
+*.key
+service-account*.json
+*credentials*.json
+backups/
+*.backup.json
+verification/
+
+# Testing & logs
+coverage/
+playwright-report/
+test-results/
+*.log
+npm-debug.log*
+
+# Internal reference documents & unused package-manager lockfile (kept locally, not tracked)
+references/
+pnpm-lock.yaml
+
+# OS & editor
+.DS_Store
+Thumbs.db

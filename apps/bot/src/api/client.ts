@@ -1,0 +1,356 @@
+import crypto from "node:crypto";
+import { z } from "zod";
+import {
+  API_ERROR_CODES,
+  BOT_AUTH_HEADERS,
+  BOT_SIGNATURE_VERSION,
+  buildCanonicalBotSigningStringV1,
+  type AttendanceSession,
+  type CorrectionRequest,
+  type CorrectionRequestType,
+  type DailySummary,
+  type InternshipProgress,
+} from "@hiraiya/core";
+import { redactBotSecrets } from "../config/env";
+
+export class BotApiError extends Error {
+  public readonly code: string;
+  public readonly statusCode: number;
+  public readonly retryable: boolean;
+
+  constructor(params: {
+    code: string;
+    message: string;
+    statusCode: number;
+    retryable?: boolean;
+  }) {
+    super(params.message);
+    this.name = "BotApiError";
+    this.code = params.code;
+    this.statusCode = params.statusCode;
+    this.retryable = params.retryable ?? false;
+  }
+}
+
+export interface BotTimeInResponse {
+  session: AttendanceSession;
+  idempotentReplay: boolean;
+  requiresSupervisorApproval: boolean;
+}
+
+export interface BotTimeOutResponse {
+  session: AttendanceSession;
+  dailySummaries: DailySummary[];
+  progress: InternshipProgress;
+  idempotentReplay: boolean;
+}
+
+export interface BotProgressResponse {
+  internId: string;
+  fullName: string;
+  activeSession: AttendanceSession | null;
+  progress: InternshipProgress | null;
+}
+
+export interface BotCorrectionResponse {
+  request: CorrectionRequest;
+  idempotentReplay: boolean;
+}
+
+export interface BotCorrectionInput {
+  discordUserId: string;
+  idempotencyKey: string;
+  attendanceDate: string;
+  requestType: CorrectionRequestType;
+  targetSessionId?: string | null;
+  proposedStartTimestamp?: string | null;
+  proposedEndTimestamp?: string | null;
+  reason: string;
+}
+
+export interface SharedAttendanceApiClient {
+  timeIn(input: { discordUserId: string; idempotencyKey: string }): Promise<BotTimeInResponse>;
+  timeOut(input: { discordUserId: string; idempotencyKey: string }): Promise<BotTimeOutResponse>;
+  getProgress(discordUserId: string): Promise<BotProgressResponse>;
+  submitCorrection(input: BotCorrectionInput): Promise<BotCorrectionResponse>;
+}
+
+const ApiEnvelopeSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    data: z.unknown(),
+    meta: z.object({ serverTime: z.string() }).optional(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    error: z.object({
+      code: z.string(),
+      message: z.string(),
+    }),
+  }),
+]);
+
+export function sha256Hex(rawBody: string): string {
+  return crypto.createHash("sha256").update(rawBody, "utf8").digest("hex");
+}
+
+export function signBotRequestV1(params: {
+  method: string;
+  pathname: string;
+  search?: string;
+  timestamp: string;
+  nonce: string;
+  idempotencyKey?: string | null;
+  rawBody: string;
+  secret: string;
+}): string {
+  const canonical = buildCanonicalBotSigningStringV1({
+    version: BOT_SIGNATURE_VERSION,
+    method: params.method,
+    pathname: params.pathname,
+    search: params.search,
+    timestamp: params.timestamp,
+    nonce: params.nonce,
+    idempotencyKey: params.idempotencyKey,
+    bodySha256Hex: sha256Hex(params.rawBody),
+  });
+  return crypto.createHmac("sha256", params.secret).update(canonical, "utf8").digest("hex");
+}
+
+export interface HttpBotClientOptions {
+  readonly baseUrl: string;
+  readonly sharedSecret: string;
+  readonly timeoutMs?: number;
+  readonly maxRetries?: number;
+  readonly maxRetryDelayMs?: number;
+  readonly fetchImpl?: typeof fetch;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly nowMs?: () => number;
+  readonly generateNonce?: () => string;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Signed HTTP client for the HIRAIYA Shared Authenticated REST API.
+ *
+ * Security & Reliability Guarantees:
+ * - Signs every attempt with protocol `v1` HMAC-SHA256 covering method, pathname,
+ *   canonical query, timestamp, fresh nonce, idempotency key, and body digest.
+ * - Generates a fresh nonce, timestamp, and signature on every retry while
+ *   preserving the exact same `X-Idempotency-Key` (`discord:${interaction.id}`).
+ * - Retries only transient failures (network errors, timeouts, 429, 5xx) within
+ *   configured bounds; permanent 4xx errors fail fast.
+ */
+export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient {
+  private readonly baseUrl: string;
+  private readonly sharedSecret: string;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly maxRetryDelayMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly nowMs: () => number;
+  private readonly generateNonce: () => string;
+
+  constructor(options: HttpBotClientOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.sharedSecret = options.sharedSecret;
+    this.timeoutMs = options.timeoutMs ?? 8000;
+    this.maxRetries = options.maxRetries ?? 2;
+    this.maxRetryDelayMs = options.maxRetryDelayMs ?? 3000;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.sleep = options.sleep ?? defaultSleep;
+    this.nowMs = options.nowMs ?? (() => Date.now());
+    this.generateNonce = options.generateNonce ?? (() => crypto.randomBytes(16).toString("hex"));
+  }
+
+  private async request<T>(params: {
+    method: "GET" | "POST";
+    pathWithQuery: string;
+    body?: Record<string, unknown>;
+    idempotencyKey?: string;
+  }): Promise<T> {
+    const fullUrl = new URL(`${this.baseUrl}${params.pathWithQuery}`);
+    const rawBody = params.body ? JSON.stringify(params.body) : "";
+    const totalAttempts = this.maxRetries + 1;
+
+    let lastError: BotApiError | null = null;
+
+    for (let attempt = 0; attempt < totalAttempts; attempt++) {
+      const timestamp = String(Math.floor(this.nowMs() / 1000));
+      const nonce = this.generateNonce();
+      const signature = signBotRequestV1({
+        method: params.method,
+        pathname: fullUrl.pathname,
+        search: fullUrl.search,
+        timestamp,
+        nonce,
+        idempotencyKey: params.idempotencyKey ?? null,
+        rawBody,
+        secret: this.sharedSecret,
+      });
+
+      const headers: Record<string, string> = {
+        [BOT_AUTH_HEADERS.VERSION]: BOT_SIGNATURE_VERSION,
+        [BOT_AUTH_HEADERS.TIMESTAMP]: timestamp,
+        [BOT_AUTH_HEADERS.NONCE]: nonce,
+        [BOT_AUTH_HEADERS.SIGNATURE]: signature,
+      };
+      if (params.idempotencyKey) {
+        headers[BOT_AUTH_HEADERS.IDEMPOTENCY_KEY] = params.idempotencyKey;
+      }
+      if (params.method === "POST") {
+        headers["content-type"] = "application/json";
+      }
+
+      try {
+        const res = await this.fetchImpl(fullUrl.toString(), {
+          method: params.method,
+          headers,
+          ...(params.method === "POST" ? { body: rawBody } : {}),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+
+        let parsedJson: unknown;
+        try {
+          parsedJson = await res.json();
+        } catch {
+          throw new BotApiError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Received an invalid response from the attendance service.",
+            statusCode: res.status || 502,
+            retryable: res.status >= 500,
+          });
+        }
+
+        const envelope = ApiEnvelopeSchema.safeParse(parsedJson);
+        if (!envelope.success) {
+          throw new BotApiError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Attendance service returned a malformed response envelope.",
+            statusCode: res.status || 502,
+            retryable: res.status >= 500,
+          });
+        }
+
+        if (res.ok && envelope.data.ok) {
+          return envelope.data.data as T;
+        }
+
+        const errCode = envelope.data.ok ? API_ERROR_CODES.STORAGE_UNAVAILABLE : envelope.data.error.code;
+        const errMsg = envelope.data.ok
+          ? "Unexpected API error."
+          : redactBotSecrets(envelope.data.error.message, [this.sharedSecret]);
+
+        const retryable = res.status === 429 || res.status >= 500;
+        lastError = new BotApiError({
+          code: errCode,
+          message: errMsg,
+          statusCode: res.status,
+          retryable,
+        });
+
+        if (!retryable || attempt >= totalAttempts - 1) {
+          throw lastError;
+        }
+
+        const retryAfterRaw = res.headers.get("retry-after");
+        const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
+        const delayMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(retryAfterSec * 1000, this.maxRetryDelayMs)
+            : Math.min(200 * Math.pow(2, attempt), this.maxRetryDelayMs);
+
+        await this.sleep(delayMs);
+      } catch (err) {
+        if (err instanceof BotApiError && !err.retryable) {
+          throw err;
+        }
+
+        const rawMsg = err instanceof Error ? err.message : "Network error";
+        const isTimeout =
+          (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) ||
+          rawMsg.toLowerCase().includes("timeout");
+
+        lastError =
+          err instanceof BotApiError
+            ? err
+            : new BotApiError({
+                code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+                message: redactBotSecrets(
+                  isTimeout
+                    ? "Attendance service request timed out."
+                    : `Unable to reach attendance service: ${rawMsg}`,
+                  [this.sharedSecret],
+                ),
+                statusCode: 503,
+                retryable: true,
+              });
+
+        if (attempt >= totalAttempts - 1) {
+          throw lastError;
+        }
+        await this.sleep(Math.min(200 * Math.pow(2, attempt), this.maxRetryDelayMs));
+      }
+    }
+
+    throw (
+      lastError ??
+      new BotApiError({
+        code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+        message: "Attendance service is temporarily unavailable.",
+        statusCode: 503,
+      })
+    );
+  }
+
+  public async timeIn(input: {
+    discordUserId: string;
+    idempotencyKey: string;
+  }): Promise<BotTimeInResponse> {
+    return this.request<BotTimeInResponse>({
+      method: "POST",
+      pathWithQuery: "/api/bot/time-in",
+      body: { discordUserId: input.discordUserId },
+      idempotencyKey: input.idempotencyKey,
+    });
+  }
+
+  public async timeOut(input: {
+    discordUserId: string;
+    idempotencyKey: string;
+  }): Promise<BotTimeOutResponse> {
+    return this.request<BotTimeOutResponse>({
+      method: "POST",
+      pathWithQuery: "/api/bot/time-out",
+      body: { discordUserId: input.discordUserId },
+      idempotencyKey: input.idempotencyKey,
+    });
+  }
+
+  public async getProgress(discordUserId: string): Promise<BotProgressResponse> {
+    const query = new URLSearchParams({ discordUserId }).toString();
+    return this.request<BotProgressResponse>({
+      method: "GET",
+      pathWithQuery: `/api/bot/progress?${query}`,
+    });
+  }
+
+  public async submitCorrection(input: BotCorrectionInput): Promise<BotCorrectionResponse> {
+    return this.request<BotCorrectionResponse>({
+      method: "POST",
+      pathWithQuery: "/api/bot/corrections",
+      body: {
+        discordUserId: input.discordUserId,
+        targetSessionId: input.targetSessionId ?? null,
+        attendanceDate: input.attendanceDate,
+        requestType: input.requestType,
+        proposedStartTimestamp: input.proposedStartTimestamp ?? null,
+        proposedEndTimestamp: input.proposedEndTimestamp ?? null,
+        reason: input.reason,
+      },
+      idempotencyKey: input.idempotencyKey,
+    });
+  }
+}

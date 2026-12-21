@@ -1,0 +1,127 @@
+/**
+ * HIRAIYA Official A4 Portrait DTR Print Stylesheet
+ *
+ * Layout discipline aligned with HIRAIYA_Internship_DTR_Print_Ready.html
+ * and Project Plan Section F:
+ * - Single consistent @page rule: A4 portrait with 12mm margins (~186mm x 273mm printable area).
+ * - Screen-only controls (.no-print, .skip-link) hidden in print.
+ * - Repeating table headers (thead) across natural page breaks.
+ * - Day groups (tbody.dtr-day-group), totals, and signature blocks avoid awkward mid-block splits.
+ * - Legible borders and text contrast even when browser background graphics are disabled.
+ */
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #1e2c35 !important;
+    font-family: var(--font-inter), "Inter", "Segoe UI", system-ui, -apple-system, sans-serif !important;
+    font-size: 9.5pt !important;
+    line-height: 1.35 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .no-print,
+  .skip-link {
+    display: none !important;
+  }
+
+  .dtr-print-page {
+    min-height: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+
+  .dtr-print-sheet {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  .dtr-table-scroll {
+    overflow: visible !important;
+  }
+
+  .dtr-print-table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 8pt !important;
+  }
+
+  .dtr-print-table thead {
+    display: table-header-group;
+  }
+
+  .dtr-print-table tbody.dtr-day-group,
+  .dtr-print-table tbody.dtr-totals-group {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .dtr-print-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .dtr-print-table th {
+    background-color: #354d5c !important;
+    color: #ffffff !important;
+    border: 1px solid #354d5c !important;
+    padding: 4px 5px !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .dtr-print-table td {
+    border: 1px solid #cbd5e1 !important;
+    padding: 4px 5px !important;
+    color: #1e2c35 !important;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
+  .dtr-print-table td.dtr-col-remarks {
+    overflow-wrap: break-word;
+    word-break: break-word;
+  }
+
+  .dtr-print-banner {
+    background: #ffffff !important;
+    border: 1.5px solid #354d5c !important;
+    color: #1e2c35 !important;
+  }
+
+  .dtr-cert-block,
+  .dtr-signature-block,
+  .dtr-consolidated-totals {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .dtr-month-heading {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .dtr-month-section {
+    margin-top: 10pt !important;
+  }
+
+  .dtr-print-footer {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

@@ -1,0 +1,165 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/**
+ * HIRAIYA Centralized Design System Tokens (Phase 8A.2)
+ * Source of truth: HIRAIYA_Brand_Identity_Deck_Updated.pdf & docs/FRONTEND_DESIGN_SYSTEM.md
+ *
+ * Official HIRAIYA Brand Palette (Immutable):
+ *   Deep Slate    #354D5C  (Structure, trust, navigation, hierarchy)
+ *   Future Orange #F47721  (Energy, primary focal CTA — intentional use only)
+ *   Warm Cream    #F4EFDF  (Space, warmth, supporting canvas)
+ *
+ * Supporting Neutral & Semantic Tokens:
+ *   WCAG 2.2 AA relative-luminance verified for normal text (>= 4.5:1) and
+ *   non-text UI boundaries/focus indicators (>= 3.0:1).
+ */
+:root {
+  /* -------------------------------------------------------------------------
+   * Official HIRAIYA Brand Tokens
+   * ---------------------------------------------------------------------- */
+  --brand-slate: #354d5c;
+  --brand-slate-hover: #2a3e4a;
+  --brand-slate-active: #21323c;
+  --brand-orange: #f47721;
+  --brand-orange-hover: #f68436;
+  --brand-orange-active: #ea6e19;
+  --brand-cream: #f4efdf;
+  --brand-cream-subtle: #faf7ee;
+
+  /* -------------------------------------------------------------------------
+   * Proposed Supporting Surface Tokens
+   * ---------------------------------------------------------------------- */
+  --bg-app: var(--brand-cream);
+  --surface-primary: #ffffff;
+  --surface-secondary: #faf7ee;
+  --surface-card: var(--surface-primary);
+  --surface-sidebar: var(--brand-slate);
+  --surface-overlay: rgba(26, 39, 47, 0.55);
+
+  /* -------------------------------------------------------------------------
+   * Proposed Supporting Text Tokens
+   * ---------------------------------------------------------------------- */
+  --text-primary: #354d5c;
+  --text-secondary: #475d6b;
+  --text-muted: #556874;
+  --text-on-dark: #f4efdf;
+  --text-on-accent: #1e2c35;
+  --text-accent: #b04a07;
+
+  /* -------------------------------------------------------------------------
+   * Proposed Supporting Border & Divider Tokens
+   * ---------------------------------------------------------------------- */
+  --border-warm: #ddd3c3;
+  --border-default: var(--border-warm);
+  --border-strong: #9ca3af;
+  --divider-subtle: #ece5d8;
+
+  /* -------------------------------------------------------------------------
+   * Proposed Supporting Action & Interactive State Tokens
+   * ---------------------------------------------------------------------- */
+  --action-primary-bg: var(--brand-slate);
+  --action-primary-hover: var(--brand-slate-hover);
+  --action-primary-active: var(--brand-slate-active);
+  --action-accent-bg: var(--brand-orange);
+  --action-accent-hover: var(--brand-orange-hover);
+  --action-accent-active: var(--brand-orange-active);
+  --action-disabled-bg: #e8e2d6;
+  --action-disabled-fg: #556874;
+
+  /* Dual-surface focus rings:
+   * - Light surfaces: Deep Slate (#354D5C, 8.87:1 on white / 7.71:1 on cream) + Orange accent halo
+   * - Dark surfaces: Future Orange (#F47721, 3.17:1 on Deep Slate)
+   */
+  --focus-ring-light: #354d5c;
+  --focus-ring-dark: #f47721;
+
+  /* -------------------------------------------------------------------------
+   * Proposed Supporting Semantic Status Tokens (distinct from official brand)
+   * ---------------------------------------------------------------------- */
+  --semantic-success: #166534;
+  --semantic-success-bg: #e8f5ee;
+  --semantic-success-border: #bbf7d0;
+  --semantic-warning: #9a3412;
+  --semantic-warning-bg: #fef3c7;
+  --semantic-warning-border: #fde68a;
+  --semantic-danger: #991b1b;
+  --semantic-danger-hover: #7f1d1d;
+  --semantic-danger-bg: #fee2e2;
+  --semantic-danger-border: #fecaca;
+  --semantic-info: #1e40af;
+  --semantic-info-bg: #eff6ff;
+  --semantic-info-border: #bfdbfe;
+  --semantic-neutral: #475569;
+  --semantic-neutral-bg: #f1f5f9;
+  --semantic-neutral-border: #cbd5e1;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring-light);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(244, 119, 33, 0.35);
+  }
+
+  .on-dark :focus-visible,
+  aside :focus-visible {
+    outline: 2px solid var(--focus-ring-dark);
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+}
+
+/* Native <dialog> backdrop styling for accessible modals & mobile drawers */
+dialog.hiraiya-dialog::backdrop {
+  background-color: var(--surface-overlay);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Skip-to-content accessibility link */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0.75rem;
+  z-index: 60;
+  border-radius: 0.375rem;
+  background-color: var(--brand-slate);
+  color: #ffffff;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.skip-link:focus {
+  left: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
