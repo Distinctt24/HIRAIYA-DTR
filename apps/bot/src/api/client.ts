@@ -11,7 +11,13 @@ import {
   type DailySummary,
   type InternshipProgress,
 } from "@hiraiya/core";
-import { redactBotSecrets } from "../config/env";
+import {
+  AUTHORIZED_VERCEL_BYPASS_ORIGINS,
+  assertValidBotApiBaseUrl,
+  redactBotSecrets,
+} from "../config/env";
+
+export const VERCEL_PROTECTION_BYPASS_HEADER = "x-vercel-protection-bypass";
 
 export class BotApiError extends Error {
   public readonly code: string;
@@ -120,6 +126,7 @@ export function signBotRequestV1(params: {
 export interface HttpBotClientOptions {
   readonly baseUrl: string;
   readonly sharedSecret: string;
+  readonly vercelProtectionBypassSecret?: string;
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
   readonly maxRetryDelayMs?: number;
@@ -139,12 +146,19 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
  *   canonical query, timestamp, fresh nonce, idempotency key, and body digest.
  * - Generates a fresh nonce, timestamp, and signature on every retry while
  *   preserving the exact same `X-Idempotency-Key` (`discord:${interaction.id}`).
+ * - Optional `x-vercel-protection-bypass` header is attached ONLY for explicitly
+ *   authorized HTTPS staging origins and never sent over HTTP or to other hosts.
+ * - Uses `redirect: "manual"` and rejects unexpected 3xx redirects without
+ *   forwarding HMAC or Vercel bypass credentials to another host.
  * - Retries only transient failures (network errors, timeouts, 429, 5xx) within
  *   configured bounds; permanent 4xx errors fail fast.
  */
 export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient {
   private readonly baseUrl: string;
+  private readonly baseOrigin: string;
   private readonly sharedSecret: string;
+  private readonly vercelProtectionBypassSecret: string | undefined;
+  private readonly redactedSecrets: readonly string[];
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
   private readonly maxRetryDelayMs: number;
@@ -154,8 +168,23 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
   private readonly generateNonce: () => string;
 
   constructor(options: HttpBotClientOptions) {
-    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    const trimmedBypass = options.vercelProtectionBypassSecret?.trim() || undefined;
+    if (trimmedBypass !== undefined) {
+      if (trimmedBypass.length < 16 || /[\r\n\s]/.test(trimmedBypass)) {
+        throw new Error(
+          "Invalid VERCEL_AUTOMATION_BYPASS_SECRET: must be at least 16 non-whitespace characters.",
+        );
+      }
+    }
+
+    const normalizedOrigin = assertValidBotApiBaseUrl(options.baseUrl, trimmedBypass);
+    this.baseUrl = normalizedOrigin;
+    this.baseOrigin = normalizedOrigin;
     this.sharedSecret = options.sharedSecret;
+    this.vercelProtectionBypassSecret = trimmedBypass;
+    this.redactedSecrets = trimmedBypass
+      ? [this.sharedSecret, trimmedBypass]
+      : [this.sharedSecret];
     this.timeoutMs = options.timeoutMs ?? 8000;
     this.maxRetries = options.maxRetries ?? 2;
     this.maxRetryDelayMs = options.maxRetryDelayMs ?? 3000;
@@ -171,7 +200,25 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
     body?: Record<string, unknown>;
     idempotencyKey?: string;
   }): Promise<T> {
-    const fullUrl = new URL(`${this.baseUrl}${params.pathWithQuery}`);
+    if (!params.pathWithQuery.startsWith("/") || params.pathWithQuery.startsWith("//")) {
+      throw new BotApiError({
+        code: API_ERROR_CODES.VALIDATION_ERROR,
+        message: "Refused non-relative or cross-origin API request path.",
+        statusCode: 400,
+        retryable: false,
+      });
+    }
+
+    const fullUrl = new URL(params.pathWithQuery, this.baseOrigin);
+    if (fullUrl.origin !== this.baseOrigin) {
+      throw new BotApiError({
+        code: API_ERROR_CODES.VALIDATION_ERROR,
+        message: "Refused cross-origin API request destination.",
+        statusCode: 400,
+        retryable: false,
+      });
+    }
+
     const rawBody = params.body ? JSON.stringify(params.body) : "";
     const totalAttempts = this.maxRetries + 1;
 
@@ -197,6 +244,13 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
         [BOT_AUTH_HEADERS.NONCE]: nonce,
         [BOT_AUTH_HEADERS.SIGNATURE]: signature,
       };
+      if (
+        this.vercelProtectionBypassSecret &&
+        fullUrl.protocol === "https:" &&
+        (AUTHORIZED_VERCEL_BYPASS_ORIGINS as readonly string[]).includes(fullUrl.origin)
+      ) {
+        headers[VERCEL_PROTECTION_BYPASS_HEADER] = this.vercelProtectionBypassSecret;
+      }
       if (params.idempotencyKey) {
         headers[BOT_AUTH_HEADERS.IDEMPOTENCY_KEY] = params.idempotencyKey;
       }
@@ -208,9 +262,20 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
         const res = await this.fetchImpl(fullUrl.toString(), {
           method: params.method,
           headers,
+          redirect: "manual",
           ...(params.method === "POST" ? { body: rawBody } : {}),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
+
+        if (res.status >= 300 && res.status < 400) {
+          throw new BotApiError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message:
+              "Attendance service returned an unexpected redirect response; request aborted without forwarding credentials.",
+            statusCode: res.status,
+            retryable: false,
+          });
+        }
 
         let parsedJson: unknown;
         try {
@@ -241,7 +306,7 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
         const errCode = envelope.data.ok ? API_ERROR_CODES.STORAGE_UNAVAILABLE : envelope.data.error.code;
         const errMsg = envelope.data.ok
           ? "Unexpected API error."
-          : redactBotSecrets(envelope.data.error.message, [this.sharedSecret]);
+          : redactBotSecrets(envelope.data.error.message, this.redactedSecrets);
 
         const retryable = res.status === 429 || res.status >= 500;
         lastError = new BotApiError({
@@ -282,7 +347,7 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
                   isTimeout
                     ? "Attendance service request timed out."
                     : `Unable to reach attendance service: ${rawMsg}`,
-                  [this.sharedSecret],
+                  this.redactedSecrets,
                 ),
                 statusCode: 503,
                 retryable: true,

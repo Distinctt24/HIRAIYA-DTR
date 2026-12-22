@@ -13,7 +13,11 @@ import { SAFE_ALLOWED_MENTIONS } from "./panel/attendance-panel";
  * Uses strictly least-privilege `GatewayIntentBits.Guilds` (zero privileged intents).
  */
 export function createBotRuntime(env: BotEnv) {
-  const secrets = [env.DISCORD_BOT_TOKEN, env.BOT_API_SHARED_SECRET];
+  const secrets = [
+    env.DISCORD_BOT_TOKEN,
+    env.BOT_API_SHARED_SECRET,
+    env.VERCEL_AUTOMATION_BYPASS_SECRET,
+  ];
   const log = (level: "info" | "warn" | "error", msg: string) => {
     const safe = redactBotSecrets(msg, secrets);
     console[level](`[hiraiya-bot] ${safe}`);
@@ -22,6 +26,7 @@ export function createBotRuntime(env: BotEnv) {
   const apiClient = new HttpSharedAttendanceApiClient({
     baseUrl: env.BOT_SHARED_API_BASE_URL,
     sharedSecret: env.BOT_API_SHARED_SECRET,
+    vercelProtectionBypassSecret: env.VERCEL_AUTOMATION_BYPASS_SECRET,
     timeoutMs: env.BOT_API_TIMEOUT_MS,
     maxRetries: env.BOT_API_MAX_RETRIES,
   });
@@ -80,7 +85,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
   runtime.start().catch((err) => {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[hiraiya-bot] Fatal startup error: ${redactBotSecrets(msg, [env.DISCORD_BOT_TOKEN, env.BOT_API_SHARED_SECRET])}`);
+    console.error(
+      `[hiraiya-bot] Fatal startup error: ${redactBotSecrets(msg, [
+        env.DISCORD_BOT_TOKEN,
+        env.BOT_API_SHARED_SECRET,
+        env.VERCEL_AUTOMATION_BYPASS_SECRET,
+      ])}`,
+    );
     process.exit(1);
   });
 }

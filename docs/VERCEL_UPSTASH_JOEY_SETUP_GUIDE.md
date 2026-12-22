@@ -120,5 +120,6 @@
 | `GOOGLE_SERVICE_ACCOUNT_EMAIL` | Required | Google Cloud Service Account JSON | Vercel (`apps/web`) | **Yes** | Local, Staging, Prod |
 | `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Required | Google Cloud Service Account JSON (`\n` escaped) | Vercel (`apps/web`) | **Yes** | Local, Staging, Prod |
 | `BOT_SHARED_API_BASE_URL` | Required (Bot) | `https://<app>.vercel.app` (`http://127.0.0.1:3000` locally) | PC (`apps/bot/.env`) | No | Local, Staging, Prod |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | Optional (Protected Staging) | Vercel Project → Settings → Deployment Protection → Protection Bypass for Automation | PC (`apps/bot/.env`) | **Yes** | Staging (All Deployments Protection) |
 | `DISCORD_APPLICATION_ID` / `DISCORD_BOT_TOKEN` | Required (Bot) | Discord Developer Portal → Bot | PC (`apps/bot/.env`) | **Yes** | Local, Staging, Prod |
 | `DISCORD_ATTENDANCE_CHANNEL_ID` / `_PANEL_MESSAGE_ID` | Required (Bot) | Discord Channel & deployed panel message | PC (`apps/bot/.env`) | No | Local, Staging, Prod |

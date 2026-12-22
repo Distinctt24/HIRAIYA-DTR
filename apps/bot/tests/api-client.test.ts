@@ -9,11 +9,19 @@ import {
 import {
   BotApiError,
   HttpSharedAttendanceApiClient,
+  VERCEL_PROTECTION_BYPASS_HEADER,
   sha256Hex,
   signBotRequestV1,
 } from "../src/api/client";
+import {
+  AUTHORIZED_VERCEL_BYPASS_ORIGINS,
+  parseBotEnv,
+  redactBotSecrets,
+} from "../src/config/env";
 
 const TEST_SECRET = "test-shared-hmac-secret-32-chars-minimum-99";
+const TEST_BYPASS_SECRET = "test-vercel-bypass-secret-32-chars";
+const AUTHORIZED_STAGING_ORIGIN = AUTHORIZED_VERCEL_BYPASS_ORIGINS[0];
 
 describe("Bot API Client & Shared v1 Canonical Signing Protocol (Offline)", () => {
   it("produces deterministic canonical strings and shared v1 HMAC test vectors across query orderings and repeated params", () => {
@@ -229,5 +237,202 @@ describe("Bot API Client & Shared v1 Canonical Signing Protocol (Offline)", () =
       code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
       statusCode: 503,
     });
+  });
+
+  it("sends x-vercel-protection-bypass only for the authorized HTTPS staging origin with manual redirects, and omits it when absent", async () => {
+    const capturedCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const okFetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      capturedCalls.push({ url: String(url), init });
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            internId: "INT-DISC-001",
+            fullName: "Discord Test Intern",
+            activeSession: null,
+            progress: null,
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+
+    const stagingClient = new HttpSharedAttendanceApiClient({
+      baseUrl: AUTHORIZED_STAGING_ORIGIN,
+      sharedSecret: TEST_SECRET,
+      vercelProtectionBypassSecret: TEST_BYPASS_SECRET,
+      fetchImpl: okFetch,
+      sleep: async () => {},
+    });
+
+    const progress = await stagingClient.getProgress("123456789012345678");
+    expect(progress.internId).toBe("INT-DISC-001");
+    expect(capturedCalls).toHaveLength(1);
+    expect(capturedCalls[0]?.url).toBe(
+      `${AUTHORIZED_STAGING_ORIGIN}/api/bot/progress?discordUserId=123456789012345678`,
+    );
+    expect(capturedCalls[0]?.url).not.toContain(TEST_BYPASS_SECRET);
+    expect(capturedCalls[0]?.url).not.toContain("x-vercel-protection-bypass");
+    expect(capturedCalls[0]?.init?.redirect).toBe("manual");
+    const stagingHeaders = capturedCalls[0]?.init?.headers as Record<string, string>;
+    expect(stagingHeaders[VERCEL_PROTECTION_BYPASS_HEADER]).toBe(TEST_BYPASS_SECRET);
+    expect(stagingHeaders[BOT_AUTH_HEADERS.VERSION]).toBe(BOT_SIGNATURE_VERSION);
+    expect(stagingHeaders[BOT_AUTH_HEADERS.SIGNATURE]).toMatch(/^[a-f0-9]{64}$/);
+
+    // Local development without bypass secret: no bypass header sent, redirect still manual
+    const localClient = new HttpSharedAttendanceApiClient({
+      baseUrl: "http://127.0.0.1:3000",
+      sharedSecret: TEST_SECRET,
+      fetchImpl: okFetch,
+      sleep: async () => {},
+    });
+    await localClient.getProgress("123456789012345678");
+    expect(capturedCalls).toHaveLength(2);
+    expect(capturedCalls[1]?.init?.redirect).toBe("manual");
+    const localHeaders = capturedCalls[1]?.init?.headers as Record<string, string>;
+    expect(localHeaders[VERCEL_PROTECTION_BYPASS_HEADER]).toBeUndefined();
+    expect(localHeaders[BOT_AUTH_HEADERS.SIGNATURE]).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("rejects unapproved origins, unsafe HTTP destinations, and non-bare base URLs when bypass secret is configured", () => {
+    const baseEnv = {
+      DISCORD_APPLICATION_ID: "1583475178212691970",
+      DISCORD_BOT_TOKEN: "test-bot-token-value-1234567890",
+      DISCORD_GUILD_ID: "1578426647969923154",
+      DISCORD_ATTENDANCE_CHANNEL_ID: "1583473693630136320",
+      BOT_API_SHARED_SECRET: TEST_SECRET,
+      APP_BASE_URL: AUTHORIZED_STAGING_ORIGIN,
+    };
+
+    // Valid staging env with bypass secret passes
+    const validStaging = parseBotEnv({
+      ...baseEnv,
+      BOT_SHARED_API_BASE_URL: AUTHORIZED_STAGING_ORIGIN,
+      VERCEL_AUTOMATION_BYPASS_SECRET: TEST_BYPASS_SECRET,
+    });
+    expect(validStaging.BOT_SHARED_API_BASE_URL).toBe(AUTHORIZED_STAGING_ORIGIN);
+    expect(validStaging.VERCEL_AUTOMATION_BYPASS_SECRET).toBe(TEST_BYPASS_SECRET);
+
+    // Valid local dev env with empty/omitted bypass secret passes
+    const validLocal = parseBotEnv({
+      ...baseEnv,
+      BOT_SHARED_API_BASE_URL: "http://127.0.0.1:3000",
+      APP_BASE_URL: "http://localhost:3000",
+      VERCEL_AUTOMATION_BYPASS_SECRET: "",
+    });
+    expect(validLocal.VERCEL_AUTOMATION_BYPASS_SECRET).toBeUndefined();
+
+    // Unapproved HTTPS host rejected
+    expect(() =>
+      parseBotEnv({
+        ...baseEnv,
+        BOT_SHARED_API_BASE_URL: "https://evil.example.com",
+        VERCEL_AUTOMATION_BYPASS_SECRET: TEST_BYPASS_SECRET,
+      }),
+    ).toThrow(/authorized HTTPS staging origins/i);
+
+    expect(
+      () =>
+        new HttpSharedAttendanceApiClient({
+          baseUrl: "https://other-project.vercel.app",
+          sharedSecret: TEST_SECRET,
+          vercelProtectionBypassSecret: TEST_BYPASS_SECRET,
+        }),
+    ).toThrow(/authorized HTTPS staging origins/i);
+
+    // Unsafe HTTP destination rejected when bypass secret is present
+    expect(() =>
+      parseBotEnv({
+        ...baseEnv,
+        BOT_SHARED_API_BASE_URL: "http://hiraiya-dtr-staging.vercel.app",
+        VERCEL_AUTOMATION_BYPASS_SECRET: TEST_BYPASS_SECRET,
+      }),
+    ).toThrow(/non-HTTPS/i);
+
+    expect(
+      () =>
+        new HttpSharedAttendanceApiClient({
+          baseUrl: "http://127.0.0.1:3000",
+          sharedSecret: TEST_SECRET,
+          vercelProtectionBypassSecret: TEST_BYPASS_SECRET,
+        }),
+    ).toThrow(/non-HTTPS/i);
+
+    // Non-bare base URL with path/credentials rejected
+    expect(
+      () =>
+        new HttpSharedAttendanceApiClient({
+          baseUrl: `${AUTHORIZED_STAGING_ORIGIN}/subpath`,
+          sharedSecret: TEST_SECRET,
+          vercelProtectionBypassSecret: TEST_BYPASS_SECRET,
+        }),
+    ).toThrow(/bare origin/i);
+  });
+
+  it("rejects 3xx redirects without forwarding credentials and redacts bypass secrets from logs and errors", async () => {
+    const redirectFetch = vi.fn(
+      async () =>
+        new Response("Protected by Vercel Authentication", {
+          status: 302,
+          headers: { location: "https://vercel.com/sso-api?url=https://hiraiya-dtr-staging.vercel.app" },
+        }),
+    ) as unknown as typeof fetch;
+
+    const client = new HttpSharedAttendanceApiClient({
+      baseUrl: AUTHORIZED_STAGING_ORIGIN,
+      sharedSecret: TEST_SECRET,
+      vercelProtectionBypassSecret: TEST_BYPASS_SECRET,
+      maxRetries: 2,
+      fetchImpl: redirectFetch,
+      sleep: async () => {},
+    });
+
+    await expect(client.getProgress("D-1")).rejects.toMatchObject({
+      code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+      statusCode: 302,
+      retryable: false,
+    });
+    // Fail-fast: never retries or follows redirects
+    expect(redirectFetch).toHaveBeenCalledTimes(1);
+
+    // Redaction in API errors, network exceptions, and redactBotSecrets helper
+    const leakyErrorFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ok: false,
+            error: {
+              code: API_ERROR_CODES.UNAUTHORIZED,
+              message: `Auth failed with ${TEST_BYPASS_SECRET} and ${TEST_SECRET}`,
+            },
+          }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        ),
+    ) as unknown as typeof fetch;
+
+    const leakyClient = new HttpSharedAttendanceApiClient({
+      baseUrl: AUTHORIZED_STAGING_ORIGIN,
+      sharedSecret: TEST_SECRET,
+      vercelProtectionBypassSecret: TEST_BYPASS_SECRET,
+      maxRetries: 0,
+      fetchImpl: leakyErrorFetch,
+      sleep: async () => {},
+    });
+
+    let errMsg = "";
+    try {
+      await leakyClient.getProgress("D-1");
+    } catch (e) {
+      errMsg = e instanceof Error ? e.message : String(e);
+    }
+    expect(errMsg).not.toContain(TEST_BYPASS_SECRET);
+    expect(errMsg).not.toContain(TEST_SECRET);
+
+    const redacted = redactBotSecrets(
+      `Header x-vercel-protection-bypass: ${TEST_BYPASS_SECRET} and raw ${TEST_BYPASS_SECRET}`,
+      [TEST_BYPASS_SECRET],
+    );
+    expect(redacted).not.toContain(TEST_BYPASS_SECRET);
+    expect(redacted).toContain("[REDACTED]");
   });
 });

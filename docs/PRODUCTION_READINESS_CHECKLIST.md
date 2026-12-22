@@ -1,7 +1,7 @@
 # HIRAIYA — Production Readiness Checklist & Live Verification Plan
 
-**Date:** December 22, 2026 (End-of-Day Checkpoint — Phase 10D.1 Complete; Phase 10D.2 Next)  
-**Overall Readiness Verdict:** **`BLOCKED — PRODUCTION APPROVAL` (Phase 10C & 10D.1 Complete; Resuming at Phase 10D.2 Vercel Compatibility & Production Architecture Preparation)**
+**Date:** December 22, 2026 (Phase 10D.4 Complete — Live Verified Read-Only `JOEY` Cloud Integration; Phase 10D.5 Pre-Production Hardening)  
+**Overall Readiness Verdict:** **`BLOCKED — PRODUCTION APPROVAL` (Phase 10D.4 Complete; Pending Production Write-Safety Architecture Approval, Pre-Production Dependency Remediation `M-09`, Deferred Multi-Role Live UAT & Management Approvals `M-01`–`M-12`)**
 
 ---
 
@@ -9,8 +9,10 @@
 
 | Gate | Status | Notes |
 |---|---|---|
-| Automated Monorepo Regression (`core`, `web`, `bot`) | **`PASS — VERIFIED OFFLINE`** | `163/163` tests (`41` files), `0` TS/lint errors, `31/31` Next.js routes, `0` new deps; Vercel + Upstash Redis REST distributed state verified offline |
-| Direct Production Security Advisories (`zod@4.6.7`) | **`PASS — VERIFIED OFFLINE`** | `GHSA-mrhx-c7xc-m3w5` resolved; remaining `6` prod advisories are non-exploitable transitive (`postcss` build-time via `next`, `uuid` via `googleapis`); `3` dev-only (`vitest`/`tinypool`) |
+| Automated Monorepo Regression (`core`, `web`, `bot`) | **`PASS — VERIFIED OFFLINE`** | `167/167` tests (`41` files), `0` TS/lint errors, `31/31` Next.js routes, `0` new deps; Node.js `24.x` pinned |
+| Residual Dependency Security (`M-09`) | **`PRE-PRODUCTION REMEDIATION IN PROGRESS`** | `GHSA-mrhx-c7xc-m3w5` (`zod@4.6.7`) resolved; `9` `npm audit` advisories (`6` moderate, `1` high, `2` critical) evaluated under Phase 10D.5 compatible remediation — application is **not** vulnerability-free |
+| Cloud Staging Deployment & Intern Portal UAT (`Phase 10D.3`) | **`COMPLETE — LIVE VERIFIED (INTERN PORTAL & READ-ONLY STAGING)`** | `hiraiya-dtr-staging` (`https://hiraiya-dtr-staging.vercel.app`, Node.js `24.x`, Next.js `15.5.31`, Vercel Auth `All Deployments`, Upstash Redis `staging`, Viewer-only Sheets SA, `DISTRIBUTED_WRITES_ENABLED=false`); 15/15 Intern Portal UAT checks passed live |
+| Controlled Read-Only `JOEY` Cloud Integration (`Phase 10D.4`) | **`COMPLETE — LIVE VERIFIED`** | `JOEY#4626` Gateway, protected Vercel HTTPS API (`x-vercel-protection-bypass` + `redirect: "manual"` + HMAC `v1`), `My Progress`, `My DTR` panel link (`1583503417400365260`), clean shutdown, independent Vercel uptime, and `0`-mutation Sheets reconciliation verified live *(replay rejection remains offline-verified)* |
 | Admin Data Integrity Architecture (`A-01` `Admin Audit Logs`, `A-02` Concurrency, `POST`/`PATCH`, Idempotency) | **`PASS — VERIFIED LIVE` (Test Schema) / `PASS — VERIFIED OFFLINE` (Mutations)** | `Admin Audit Logs` (13 headers) live on `HIRAIYA DTR — TEST`; recovery & concurrency verified offline |
 | Live Web Server HTTP, OAuth2 PKCE & Auth/CSRF Boundary Probe | **`PASS — VERIFIED LIVE`** | `21/21` checks passed on local `next start` (`GET /api/health` `200`, `/api/auth/discord` `302` `S256` + `HttpOnly`/`SameSite=lax`, unauth APIs `401`, unauth mutating APIs CSRF `403`) |
 | True Inner-Viewport Responsive QA (`360px`–`1440px`) | **`PASS — VERIFIED OFFLINE`** | Verified via Edge CDP `Emulation.setDeviceMetricsOverride` (`docScrollWidth <= innerWidth` on all 5 widths) |
