@@ -7,11 +7,13 @@ import {
   SESSION_MAX_AGE_SECONDS,
   buildCookieOptions,
   constantTimeEqual,
+  evaluateInternOnboardingEligibility,
   extractClientIp,
   getAppRuntime,
   getCookieFromRequest,
   jsonError,
   resolveAuthorizedRedirectPath,
+  resolveDiscordDisplayName,
   signSessionToken,
   verifyOAuthStateToken,
 } from "@/lib/auth";
@@ -137,7 +139,29 @@ export async function GET(request: Request) {
     }
 
     const profile = await runtime.users.findByDiscordUserId(discordUser.id);
-    if (!profile || profile.status !== "ACTIVE") {
+    const eligibility = evaluateInternOnboardingEligibility({
+      identity: discordUser,
+      existingProfile: profile,
+      approvedGuildId: runtime.authConfig.discordGuildId,
+      approvedInternRoleIds: runtime.authConfig.discordInternRoleIds,
+    });
+
+    if (eligibility.status === "ELIGIBLE_PENDING_REGISTRATION") {
+      // Eligible unregistered intern: do NOT issue a privileged session or auto-create a profile.
+      const pending = NextResponse.redirect(
+        `${runtime.authConfig.appBaseUrl}/pending-registration`,
+        { status: 302 },
+      );
+      pending.cookies.set(
+        OAUTH_STATE_COOKIE_NAME,
+        "",
+        buildCookieOptions({ maxAge: 0, secure: runtime.authConfig.secureCookies }),
+      );
+      pending.headers.set("Cache-Control", "no-store, private");
+      return pending;
+    }
+
+    if (eligibility.status !== "AUTHORIZED_EXISTING" || !profile) {
       const denied = NextResponse.redirect(`${runtime.authConfig.appBaseUrl}/unauthorized`, {
         status: 302,
       });
@@ -151,7 +175,11 @@ export async function GET(request: Request) {
     }
 
     const sessionToken = await signSessionToken(
-      { sub: profile.internId, discordUserId: profile.discordUserId },
+      {
+        sub: profile.internId,
+        discordUserId: profile.discordUserId,
+        displayName: resolveDiscordDisplayName(discordUser, profile.fullName),
+      },
       runtime.authConfig.sessionSecret,
       Math.floor(runtime.nowMs() / 1000),
     );

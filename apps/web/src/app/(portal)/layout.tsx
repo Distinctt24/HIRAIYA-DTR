@@ -11,7 +11,7 @@ export default async function PortalLayout({ children }: { children: React.React
   const shellUser: AppShellUser | null =
     auth.status === "authenticated"
       ? {
-          fullName: auth.user.fullName,
+          fullName: auth.displayName ?? auth.user.fullName,
           role: auth.user.role,
           team: auth.user.team,
         }

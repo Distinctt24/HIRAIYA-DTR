@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     );
 
     const intern = await runtime.users.findByDiscordUserId(body.discordUserId);
-    if (!intern || intern.status !== "ACTIVE") {
+    if (!intern || intern.status !== "ACTIVE" || intern.role !== "INTERN") {
       throw new SheetsDataError({
         code: API_ERROR_CODES.UNREGISTERED_DISCORD_USER,
         message: "Your Discord account is not registered as an active HIRAIYA intern.",

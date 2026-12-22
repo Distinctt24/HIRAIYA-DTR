@@ -58,7 +58,7 @@ export async function GET(request: Request) {
 async function handleAdminUserMutation(request: Request, mode: "create_only" | "update_only") {
   try {
     const runtime = getAppRuntime();
-    assertValidCsrfRequest(request, runtime.authConfig.appOrigin);
+    assertValidCsrfRequest(request, runtime.authConfig.trustedCsrfOrigins);
 
     const actor = await resolveAuthenticatedUser({
       sessionCookie: getCookieFromRequest(request, SESSION_COOKIE_NAME),

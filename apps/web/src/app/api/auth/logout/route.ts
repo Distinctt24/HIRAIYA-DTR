@@ -10,7 +10,7 @@ import {
 export async function POST(request: Request) {
   try {
     const runtime = getAppRuntime();
-    assertValidCsrfRequest(request, runtime.authConfig.appOrigin);
+    assertValidCsrfRequest(request, runtime.authConfig.trustedCsrfOrigins);
 
     const response = jsonSuccess({ loggedOut: true });
     response.cookies.set(

@@ -1,6 +1,7 @@
 export * from "./config";
 export * from "./session";
 export * from "./discord-oauth";
+export * from "./onboarding-eligibility";
 export * from "./rbac";
 export * from "./csrf";
 export * from "./bot-hmac";

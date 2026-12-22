@@ -18,7 +18,7 @@ import { WebAddSessionSchema } from "@/lib/auth/api-schemas";
 export async function POST(request: Request) {
   try {
     const runtime = getAppRuntime();
-    assertValidCsrfRequest(request, runtime.authConfig.appOrigin);
+    assertValidCsrfRequest(request, runtime.authConfig.trustedCsrfOrigins);
 
     const actor = await resolveAuthenticatedUser({
       sessionCookie: getCookieFromRequest(request, SESSION_COOKIE_NAME),

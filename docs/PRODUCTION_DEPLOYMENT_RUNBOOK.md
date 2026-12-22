@@ -14,6 +14,8 @@
 | **1. Existing HIRAIYA Server / Company-Managed Linux Host** *(Recommended)* | **Proposed — Requires Confirmation** | **Ideal.** Runs single `@hiraiya/web` + single `@hiraiya/bot` (`JOEY`) under `systemd`/`pm2`, loopback Bot→Web API (`127.0.0.1:3000`), Caddy/Nginx HTTPS. | ₱0 additional cost; full control over uptime, logs, and single-writer guarantees. |
 | **2. Zero-Additional-Cost Hosting (Always-Free VM / Tunnel)** | **Proposed — Requires Confirmation** | **Viable only if persistent single-process VM** (e.g., Oracle Cloud Always Free Linux VM or self-hosted machine + Cloudflare Tunnel). Serverless/ephemeral platforms (Vercel/Netlify) are **unsuitable** for persistent `JOEY` Gateway and in-process single-writer locks. | ₱0 software cost; requires verifying provider free-tier terms and persistent process uptime. |
 | **3. Local Staging Deployment (Team Takumi Workstation)** | **Confirmed Available Locally** | **Temporary staging/UAT only.** Suitable for controlled pilot verification before production host handover, not for 24/7 production SLA. | ₱0 cost; limited to workstation uptime. |
+| **4. Proposed Hybrid Target (Phase 10D.2 Assessed): Personal Vercel Account (`@hiraiya/web`) + Personal Windows PC (`JOEY`)** | **Assessed — Architectural & Plan Blockers Identified** | **Not compatible without redesign + ToS verification.** Vercel Hobby plan is restricted to personal non-commercial projects (organizational HIRAIYA use requires verifying ToS eligibility). Technically, ephemeral serverless lambdas do not share in-process single-writer locks (`SINGLE_INSTANCE_WRITER_MODE=true`), `OAuthStateNonceStore`, `CachedSheetsTransport`, or `SlidingWindowRateLimiter`. | ₱0 target violated if Pro plan required; requires distributed lock/state redesign (e.g., Redis) if chosen. |
+| **5. Co-Hosted Full-Stack (`@hiraiya/web` + `JOEY`) on Personal Windows PC + Cloudflare Tunnel (`cloudflared`)** *(Recommended Zero-Cost Alternative if No Company Linux Host)* | **Confirmed Hardware Available (PC); Tunnel Setup Manual** | **100% Compatible — Zero Redesign.** Preserves `SINGLE_INSTANCE_WRITER_MODE=true`, in-process locks, OAuth nonces, 5s cache, persistent idempotency, `Admin Audit Logs`, and loopback `127.0.0.1:3000` Bot→Web HMAC API with automatic HTTPS. Trade-off: availability depends on PC uptime/power/sleep and residential internet. | ₱0 cost (Cloudflare Tunnel free tier); zero code changes; clean migration path to a company Linux host later. |
 
 ---
 
@@ -108,9 +110,13 @@ Before opening to the full intern cohort, execute a controlled pilot on the prod
 3. Verify one live `JOEY` attendance cycle (`Time In` → `My Progress` → `Time Out`) and A4 Portrait Monthly + Consolidated PDF export.
 
 ## 14. Production Cutover
-1. Confirm management sign-off on `M-01`–`M-07` plus `M-08` (retention) and `M-09` (residual advisory disposition).
-2. Only after `M-07` sign-off, set `HIRAIYA_OFFICIAL_PRODUCTION_REPORTING=APPROVED` (with `HIRAIYA_ENVIRONMENT=production`) and restart `hiraiya-web.service` so official A4 DTR exports remove the `TEST / REVIEW COPY` watermark.
-3. Announce go-live to Team Takumi interns in the production attendance channel.
+1. Confirm management sign-off on `M-01`–`M-12`.
+2. Verify production name & non-production label rules:
+   - Dashboard headers/greetings display the user's HIRAIYA Discord server nickname (`DISCORD_GUILD_ID` enabled per `M-11`).
+   - Official DTR documents (`/dtr/[internId]/print`) display the intern's verified registered full name, school, course, supervisor, team, and attendance strictly from `HIRAIYA DTR — PRODUCTION` (zero synthetic test records migrated).
+   - Keep `Testing Environment` badges and `TEST / REVIEW COPY` banners intact in source code; remove them in production **only** through verified environment configuration (`HIRAIYA_ENVIRONMENT=production` + `HIRAIYA_OFFICIAL_PRODUCTION_REPORTING=APPROVED`) after `M-07` and cutover verification.
+3. Restart `hiraiya-web.service` and confirm official A4 DTR exports render cleanly without the test watermark.
+4. Announce go-live to Team Takumi interns in the production attendance channel.
 
 ## 15. Rollback Procedure
 If any severe defect or data integrity issue occurs during or after cutover:

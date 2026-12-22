@@ -14,7 +14,10 @@ export const CSRF_HEADER_VALUE = "hiraiya-web";
  * 3. Required custom header (`X-Requested-With: hiraiya-web`) which triggers CORS
  *    preflight on cross-origin requests and cannot be sent by simple HTML forms.
  */
-export function assertValidCsrfRequest(request: Request, trustedOrigin: string): void {
+export function assertValidCsrfRequest(
+  request: Request,
+  trustedOriginOrOrigins: string | readonly string[],
+): void {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
     return;
@@ -47,7 +50,10 @@ export function assertValidCsrfRequest(request: Request, trustedOrigin: string):
     }
   }
 
-  if (!requestOrigin || requestOrigin !== trustedOrigin) {
+  const allowedOrigins =
+    typeof trustedOriginOrOrigins === "string" ? [trustedOriginOrOrigins] : trustedOriginOrOrigins;
+
+  if (!requestOrigin || !allowedOrigins.includes(requestOrigin)) {
     throw new SheetsDataError({
       code: API_ERROR_CODES.FORBIDDEN,
       message: "Request origin is missing or not authorized.",

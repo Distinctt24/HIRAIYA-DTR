@@ -5,10 +5,14 @@ import { API_ERROR_CODES, type InternProfile, type UserRole } from "@hiraiya/cor
 import { SheetsDataError } from "@/lib/sheets/errors";
 import { assertCanReadIntern, assertRole, resolveAuthenticatedUser } from "./rbac";
 import { getAppRuntime } from "./runtime";
-import { SESSION_COOKIE_NAME } from "./session";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "./session";
 
 export type OptionalAuthResult =
-  | { readonly status: "authenticated"; readonly user: InternProfile }
+  | {
+      readonly status: "authenticated";
+      readonly user: InternProfile;
+      readonly displayName?: string;
+    }
   | {
       readonly status: "unauthenticated";
       readonly reason: "missing" | "invalid_or_expired";
@@ -37,13 +41,19 @@ export async function resolveOptionalSession(params: {
   }
 
   try {
+    const nowDate = new Date(runtime.nowMs());
     const user = await resolveAuthenticatedUser({
       sessionCookie: params.sessionCookie,
       sessionSecret: runtime.authConfig.sessionSecret,
       users: runtime.users,
-      nowDate: new Date(runtime.nowMs()),
+      nowDate,
     });
-    return { status: "authenticated", user };
+    const verifiedToken = await verifySessionToken(
+      params.sessionCookie,
+      runtime.authConfig.sessionSecret,
+      nowDate,
+    );
+    return { status: "authenticated", user, displayName: verifiedToken?.displayName };
   } catch (err) {
     if (err instanceof SheetsDataError && err.code === API_ERROR_CODES.UNAUTHORIZED) {
       return { status: "unauthenticated", reason: "invalid_or_expired" };

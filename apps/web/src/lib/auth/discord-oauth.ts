@@ -7,6 +7,47 @@ import { computePkceChallenge } from "./session";
 export interface DiscordUserIdentity {
   readonly id: string;
   readonly username: string;
+  readonly isBot?: boolean;
+  readonly globalName?: string | null;
+  readonly guildNickname?: string | null;
+  readonly guildRoleIds?: readonly string[];
+  readonly inApprovedGuild?: boolean | null;
+}
+
+/**
+ * Strips ASCII control characters and Unicode bidi override characters from
+ * untrusted Discord nicknames/usernames before safe text rendering.
+ */
+export function sanitizeDiscordDisplayName(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== "string") return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length === 0) return null;
+  return cleaned.slice(0, 64);
+}
+
+/**
+ * Resolves the dashboard display name using the approved HIRAIYA priority:
+ * 1. HIRAIYA Discord guild nickname
+ * 2. Discord global display name
+ * 3. Discord username
+ * 4. Registered profile full name fallback
+ *
+ * Presentation-only: NEVER used as an authorization key and NEVER overwrites
+ * official DTR registered full names.
+ */
+export function resolveDiscordDisplayName(
+  identity: Pick<DiscordUserIdentity, "guildNickname" | "globalName" | "username">,
+  fallbackFullName: string,
+): string {
+  return (
+    sanitizeDiscordDisplayName(identity.guildNickname) ??
+    sanitizeDiscordDisplayName(identity.globalName) ??
+    sanitizeDiscordDisplayName(identity.username) ??
+    fallbackFullName
+  );
 }
 
 export interface DiscordOAuthClient {
@@ -89,11 +130,12 @@ export class FetchDiscordOAuthClient implements DiscordOAuthClient {
   constructor(private readonly config: AuthConfig) {}
 
   public buildAuthorizeUrl(params: { state: string; codeVerifier: string }): string {
+    const scope = this.config.discordGuildId ? "identify guilds.members.read" : "identify";
     const url = new URL("https://discord.com/oauth2/authorize");
     url.searchParams.set("response_type", "code");
     url.searchParams.set("client_id", this.config.discordClientId);
     url.searchParams.set("redirect_uri", this.config.discordRedirectUri);
-    url.searchParams.set("scope", "identify");
+    url.searchParams.set("scope", scope);
     url.searchParams.set("state", params.state);
     url.searchParams.set("code_challenge", computePkceChallenge(params.codeVerifier));
     url.searchParams.set("code_challenge_method", "S256");
@@ -151,7 +193,12 @@ export class FetchDiscordOAuthClient implements DiscordOAuthClient {
       });
     }
 
-    const userJson = (await userRes.json()) as { id?: unknown; username?: unknown };
+    const userJson = (await userRes.json()) as {
+      id?: unknown;
+      username?: unknown;
+      global_name?: unknown;
+      bot?: unknown;
+    };
     if (typeof userJson.id !== "string" || !userJson.id) {
       throw new SheetsDataError({
         code: API_ERROR_CODES.UNAUTHORIZED,
@@ -160,9 +207,47 @@ export class FetchDiscordOAuthClient implements DiscordOAuthClient {
       });
     }
 
+    const username = typeof userJson.username === "string" ? userJson.username : "discord-user";
+    const globalName = typeof userJson.global_name === "string" ? userJson.global_name : null;
+    const isBot = userJson.bot === true;
+
+    let guildNickname: string | null = null;
+    let guildRoleIds: string[] | undefined;
+    let inApprovedGuild: boolean | null = null;
+
+    if (this.config.discordGuildId) {
+      try {
+        const memberRes = await fetch(
+          `https://discord.com/api/v10/users/@me/guilds/${encodeURIComponent(this.config.discordGuildId)}/member`,
+          {
+            headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+            signal: AbortSignal.timeout(10000),
+          },
+        );
+        if (memberRes.ok) {
+          const memberJson = (await memberRes.json()) as { nick?: unknown; roles?: unknown };
+          inApprovedGuild = true;
+          guildNickname = typeof memberJson.nick === "string" ? memberJson.nick : null;
+          guildRoleIds = Array.isArray(memberJson.roles)
+            ? memberJson.roles.filter((r): r is string => typeof r === "string")
+            : [];
+        } else if (memberRes.status === 404) {
+          inApprovedGuild = false;
+        }
+      } catch {
+        // Non-fatal fallback: guild member endpoint outage falls back to globalName/username.
+        inApprovedGuild = null;
+      }
+    }
+
     return {
       id: userJson.id,
-      username: typeof userJson.username === "string" ? userJson.username : "discord-user",
+      username,
+      isBot,
+      globalName,
+      guildNickname,
+      guildRoleIds,
+      inApprovedGuild,
     };
   }
 }

@@ -32,7 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { requirePageAccess } from "@/lib/auth/page-guard";
+import { getOptionalAuthenticatedUser, requirePageAccess } from "@/lib/auth/page-guard";
 import {
   formatCorrectionTypeLabel,
   formatHoursAndMinutes,
@@ -44,6 +44,11 @@ export const dynamic = "force-dynamic";
 
 export default async function InternDashboardPage() {
   const actor = await requirePageAccess({ allowedRoles: ["INTERN"] });
+  const authSession = await getOptionalAuthenticatedUser();
+  const dashboardDisplayName =
+    authSession.status === "authenticated" && authSession.displayName
+      ? authSession.displayName
+      : actor.fullName;
   const result = await loadInternDashboardData(actor);
 
   const greetingDescription = [
@@ -59,7 +64,7 @@ export default async function InternDashboardPage() {
       <div className="space-y-6">
         <PageHeader
           eyebrow="Intern Dashboard"
-          title={`Welcome, ${actor.fullName}`}
+          title={`Welcome, ${dashboardDisplayName}`}
           description={greetingDescription}
         />
         <AlertBanner variant="danger" title="Attendance Information Unavailable">
@@ -69,7 +74,7 @@ export default async function InternDashboardPage() {
     );
   }
 
-  const { identity, currentStatus, metrics, recentDailySummaries, recentCorrections } = result.data;
+  const { currentStatus, metrics, recentDailySummaries, recentCorrections } = result.data;
   const requiredFmt = formatHoursAndMinutes(metrics.requiredMinutes);
   const creditedFmt = formatHoursAndMinutes(metrics.creditedMinutes);
   const remainingFmt = formatHoursAndMinutes(metrics.remainingMinutes);
@@ -79,7 +84,7 @@ export default async function InternDashboardPage() {
       {/* 1. Page Heading & Personal Greeting */}
       <PageHeader
         eyebrow="Intern Dashboard"
-        title={`Welcome, ${identity.fullName}`}
+        title={`Welcome, ${dashboardDisplayName}`}
         description={greetingDescription}
         actions={
           <>

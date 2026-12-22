@@ -18,6 +18,8 @@ const OAUTH_STATE_AUDIENCE = "hiraiya-oauth-state";
 export interface SessionTokenPayload {
   readonly sub: string; // internId
   readonly discordUserId: string;
+  /** Optional presentation-only Discord display name (never used for authorization). */
+  readonly displayName?: string;
 }
 
 export interface OAuthStatePayload {
@@ -36,7 +38,11 @@ export async function signSessionToken(
   nowSeconds?: number,
 ): Promise<string> {
   const iat = nowSeconds ?? Math.floor(Date.now() / 1000);
-  return new SignJWT({ discordUserId: payload.discordUserId })
+  const claims: Record<string, string> = { discordUserId: payload.discordUserId };
+  if (payload.displayName && payload.displayName.trim().length > 0) {
+    claims.displayName = payload.displayName.trim().slice(0, 64);
+  }
+  return new SignJWT(claims)
     .setProtectedHeader({ alg: "HS256", typ: "JWT" })
     .setIssuer(JWT_ISSUER)
     .setAudience(SESSION_AUDIENCE)
@@ -61,7 +67,11 @@ export async function verifySessionToken(
     if (typeof payload.sub !== "string" || typeof payload.discordUserId !== "string") {
       return null;
     }
-    return { sub: payload.sub, discordUserId: payload.discordUserId };
+    const displayName =
+      typeof payload.displayName === "string" && payload.displayName.trim().length > 0
+        ? payload.displayName.trim().slice(0, 64)
+        : undefined;
+    return { sub: payload.sub, discordUserId: payload.discordUserId, displayName };
   } catch {
     return null;
   }
