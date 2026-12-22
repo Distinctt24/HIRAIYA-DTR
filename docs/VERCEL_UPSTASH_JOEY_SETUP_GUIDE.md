@@ -121,5 +121,25 @@
 | `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` | Required | Google Cloud Service Account JSON (`\n` escaped) | Vercel (`apps/web`) | **Yes** | Local, Staging, Prod |
 | `BOT_SHARED_API_BASE_URL` | Required (Bot) | `https://<app>.vercel.app` (`http://127.0.0.1:3000` locally) | PC (`apps/bot/.env`) | No | Local, Staging, Prod |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | Optional (Protected Staging) | Vercel Project → Settings → Deployment Protection → Protection Bypass for Automation | PC (`apps/bot/.env`) | **Yes** | Staging (All Deployments Protection) |
+| `WRITE_COMMAND_SIGNING_SECRET` | Required (`upstash_pc_writer`) | Generate fresh 64-char hex (`openssl rand -hex 32`), strictly distinct from `SESSION_SECRET` & `BOT_API_SHARED_SECRET` | Vercel (`apps/web`) & PC Writer | **Yes** | Staging/Prod PC Writer Mode |
+
+---
+
+## F. Outbound-Only Windows PC Single Writer (`WRITER_COORDINATION_MODE=upstash_pc_writer`)
+
+> **Operational Dependency:** Under `upstash_pc_writer` mode, Vercel holds **Viewer-only** Google Sheets credentials and serves all reads, Discord OAuth2, dashboards, and DTR downloads 24/7. All attendance, correction, supervisor, and admin **writes** depend on the single authoritative PC writer running on your Windows PC.
+
+1. **Credential Separation:**
+   - **Vercel:** Viewer-only Google Service Account, `WRITER_COORDINATION_MODE=upstash_pc_writer`, `SINGLE_INSTANCE_WRITER_MODE=false`, `SHEETS_CACHE_TTL_MS=0`, `WRITE_COMMAND_SIGNING_SECRET`, `DISTRIBUTED_WRITES_ENABLED=false` (staging read-only) or `true` (only after explicit isolated-sheet / production approval).
+   - **PC Writer Only:** Write-capable Google Service Account (Editor on target spreadsheet), same `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `REDIS_KEY_NAMESPACE`, and `WRITE_COMMAND_SIGNING_SECRET`.
+2. **Local Recovery Journal & OS Lock Permissions:**
+   - Stored in `.hiraiya-writer-state/` (git-ignored) with NTFS permissions restricted to your Windows user account (`icacls .hiraiya-writer-state /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`).
+   - Google Sheets remains the sole authoritative attendance database; `.hiraiya-writer-state/*.recovery-journal.json` stores supporting operational crash-recovery intent only.
+3. **Startup, Shutdown & Safe Stale-Lock Recovery Commands (Execute Only When Authorized):**
+   - Start writer: `npx --workspace=@hiraiya/web tsx src/scripts/run-pc-writer.ts`
+   - Graceful shutdown: `Ctrl+C` (`SIGINT`) — releases Redis lease and OS lock file cleanly.
+   - Safe stale-lock recovery (ONLY after verifying no `node.exe` writer process is running and inspecting `.hiraiya-writer-state/*.recovery-journal.json`):
+     `npx --workspace=@hiraiya/web tsx src/scripts/run-pc-writer.ts --recover-stale-lock`
+4. **Operation Status Endpoint:** `GET /api/operations/[commandId]` enforces authenticated session + HMAC-verified result + strict `actorUserId` ownership (uniform `404` for foreign/nonexistent IDs).
 | `DISCORD_APPLICATION_ID` / `DISCORD_BOT_TOKEN` | Required (Bot) | Discord Developer Portal → Bot | PC (`apps/bot/.env`) | **Yes** | Local, Staging, Prod |
 | `DISCORD_ATTENDANCE_CHANNEL_ID` / `_PANEL_MESSAGE_ID` | Required (Bot) | Discord Channel & deployed panel message | PC (`apps/bot/.env`) | No | Local, Staging, Prod |

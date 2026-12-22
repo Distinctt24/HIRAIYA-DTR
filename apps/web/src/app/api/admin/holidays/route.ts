@@ -81,6 +81,24 @@ export async function PUT(request: Request) {
       seenDates.add(h.holidayDate);
     }
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey: idempotencyKey ?? `admin-holidays:${crypto.randomUUID()}`,
+        operationType: "ADMIN_UPDATE_HOLIDAYS",
+        targetScope: "global:holidays",
+        actorUserId: actor.internId,
+        actorDiscordUserId: actor.discordUserId,
+        payload: {
+          holidays: body.holidays,
+          expectedCalendarVersion: body.expectedCalendarVersion ?? null,
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const canonicalHolidays = [...body.holidays]
       .map((h) => ({
         holidayDate: h.holidayDate,

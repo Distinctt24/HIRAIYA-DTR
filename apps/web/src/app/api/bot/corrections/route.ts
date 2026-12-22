@@ -47,6 +47,28 @@ export async function POST(request: Request) {
       });
     }
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey,
+        operationType: "SUBMIT_CORRECTION",
+        targetScope: `intern:${intern.internId}`,
+        actorUserId: intern.internId,
+        actorDiscordUserId: intern.discordUserId,
+        payload: {
+          targetSessionId: body.targetSessionId ?? null,
+          attendanceDate: body.attendanceDate,
+          requestType: body.requestType,
+          proposedStartTimestamp: body.proposedStartTimestamp ?? null,
+          proposedEndTimestamp: body.proposedEndTimestamp ?? null,
+          reason: body.reason,
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const result = await runtime.dataService.submitCorrectionRequest({
       internId: intern.internId,
       targetSessionId: body.targetSessionId ?? null,

@@ -65,6 +65,25 @@ export async function POST(
       body.idempotencyKey ||
       `web:${crypto.randomUUID()}`;
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey,
+        operationType: "REVIEW_CORRECTION",
+        targetScope: `intern:${existingReq.internId}`,
+        actorUserId: actor.internId,
+        actorDiscordUserId: actor.discordUserId,
+        payload: {
+          requestId,
+          decision: body.decision,
+          reviewNotes: body.reviewNotes,
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const result = await runtime.dataService.reviewCorrectionRequest({
       requestId,
       decision: body.decision,

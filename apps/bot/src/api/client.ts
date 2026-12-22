@@ -299,6 +299,24 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
           });
         }
 
+        if (res.status === 202) {
+          const pendingData =
+            envelope.data.ok && envelope.data.data && typeof envelope.data.data === "object"
+              ? (envelope.data.data as Record<string, unknown>)
+              : null;
+          const cmdId = typeof pendingData?.commandId === "string" ? pendingData.commandId : null;
+          const pendingMsg =
+            typeof pendingData?.message === "string"
+              ? redactBotSecrets(pendingData.message, this.redactedSecrets)
+              : "Your request was accepted and is still awaiting authoritative Google Sheets confirmation. Do not submit a duplicate request; check My Progress or My DTR to confirm.";
+          throw new BotApiError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: cmdId ? `${pendingMsg} (Operation: ${cmdId})` : pendingMsg,
+            statusCode: 202,
+            retryable: false,
+          });
+        }
+
         if (res.ok && envelope.data.ok) {
           return envelope.data.data as T;
         }

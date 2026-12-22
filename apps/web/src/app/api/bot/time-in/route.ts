@@ -47,6 +47,25 @@ export async function POST(request: Request) {
       });
     }
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey,
+        operationType: "TIME_IN",
+        targetScope: `intern:${intern.internId}`,
+        actorUserId: intern.internId,
+        actorDiscordUserId: intern.discordUserId,
+        payload: {
+          discordUserId: body.discordUserId,
+          source: "DISCORD",
+          requestedAt: runtime.nowIso(),
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const result = await runtime.dataService.recordTimeIn({
       internId: intern.internId,
       nowTimestamp: runtime.nowIso(),

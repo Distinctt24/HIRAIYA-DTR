@@ -42,6 +42,29 @@ export async function POST(request: Request) {
       body.idempotencyKey ||
       `web:${crypto.randomUUID()}`;
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey,
+        operationType: "SUPERVISOR_ADD_SESSION",
+        targetScope: `intern:${body.internId}`,
+        actorUserId: actor.internId,
+        actorDiscordUserId: actor.discordUserId,
+        payload: {
+          internId: body.internId,
+          actionType: "ADD_SESSION",
+          attendanceDate: body.attendanceDate,
+          startTimestamp: body.startTimestamp,
+          endTimestamp: body.endTimestamp,
+          remarks: body.remarks ?? "",
+          reason: body.reason,
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const result = await runtime.dataService.applySupervisorAdjustment({
       internId: body.internId,
       targetSessionId: null,

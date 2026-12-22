@@ -27,6 +27,8 @@ import {
   UpstashRateLimiter,
   UpstashRedisWriteLockManager,
 } from "@/lib/state/upstash-rest";
+import { UpstashWriteCommandQueue } from "@/lib/writer/upstash-command-queue";
+import { UpstashMutationDispatcher } from "@/lib/writer/mutation-dispatcher";
 import { NonceReplayCache, type BotNonceReplayCacheLike } from "./bot-hmac";
 import { parseAuthConfig, type AuthConfig } from "./config";
 import { FetchDiscordOAuthClient, type DiscordOAuthClient } from "./discord-oauth";
@@ -47,6 +49,7 @@ export interface AppRuntime {
   readonly nonceCache: BotNonceReplayCacheLike;
   readonly oauthStateStore: OAuthStateNonceStoreLike;
   readonly rateLimiter: RateLimiterLike;
+  readonly mutationDispatcher?: UpstashMutationDispatcher | null;
   readonly nowIso: () => string;
   readonly nowMs: () => number;
 }
@@ -80,19 +83,46 @@ export function getAppRuntime(): AppRuntime {
   let nonceCache: BotNonceReplayCacheLike;
   let oauthStateStore: OAuthStateNonceStoreLike;
   let rateLimiter: RateLimiterLike;
+  let mutationDispatcher: UpstashMutationDispatcher | null = null;
 
-  if (sheetsConfig.coordinationMode === "upstash_redis" && sheetsConfig.upstashRedis) {
+  if (
+    (sheetsConfig.coordinationMode === "upstash_redis" ||
+      sheetsConfig.coordinationMode === "upstash_pc_writer") &&
+    sheetsConfig.upstashRedis
+  ) {
     const redisClient = new FetchUpstashCommandClient({
       restUrl: sheetsConfig.upstashRedis.restUrl,
       restToken: sheetsConfig.upstashRedis.restToken,
     });
     const ns = sheetsConfig.upstashRedis.namespace;
+    // Under `upstash_pc_writer`, Vercel NEVER performs direct Google Sheets writes —
+    // write-capable Sheets credentials belong exclusively to the outbound-only PC writer.
     locks = new UpstashRedisWriteLockManager(redisClient, ns, {
-      writesEnabled: sheetsConfig.distributedWritesEnabled,
+      writesEnabled:
+        sheetsConfig.coordinationMode === "upstash_redis"
+          ? sheetsConfig.distributedWritesEnabled
+          : false,
     });
     nonceCache = new UpstashBotNonceReplayCache(redisClient, ns);
     oauthStateStore = new UpstashOAuthStateNonceStore(redisClient, ns);
     rateLimiter = new UpstashRateLimiter(redisClient, ns);
+
+    if (
+      sheetsConfig.coordinationMode === "upstash_pc_writer" &&
+      sheetsConfig.writeCommandSigningSecret
+    ) {
+      const queue = new UpstashWriteCommandQueue({
+        client: redisClient,
+        namespace: ns,
+        signingSecret: sheetsConfig.writeCommandSigningSecret,
+      });
+      mutationDispatcher = new UpstashMutationDispatcher({
+        queue,
+        namespace: ns,
+        signingSecret: sheetsConfig.writeCommandSigningSecret,
+        distributedWritesEnabled: sheetsConfig.distributedWritesEnabled,
+      });
+    }
   } else {
     locks = new InProcessWriteLockManager();
     nonceCache = new NonceReplayCache();
@@ -123,6 +153,7 @@ export function getAppRuntime(): AppRuntime {
     nonceCache,
     oauthStateStore,
     rateLimiter,
+    mutationDispatcher,
     nowIso: () => new Date().toISOString(),
     nowMs: () => Date.now(),
   };

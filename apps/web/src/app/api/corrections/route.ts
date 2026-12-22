@@ -73,6 +73,28 @@ export async function POST(request: Request) {
       body.idempotencyKey ||
       `web:${crypto.randomUUID()}`;
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey,
+        operationType: "SUBMIT_CORRECTION",
+        targetScope: `intern:${actor.internId}`,
+        actorUserId: actor.internId,
+        actorDiscordUserId: actor.discordUserId,
+        payload: {
+          targetSessionId: body.targetSessionId ?? null,
+          attendanceDate: body.attendanceDate,
+          requestType: body.requestType,
+          proposedStartTimestamp: body.proposedStartTimestamp ?? null,
+          proposedEndTimestamp: body.proposedEndTimestamp ?? null,
+          reason: body.reason,
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const result = await runtime.dataService.submitCorrectionRequest({
       internId: actor.internId,
       targetSessionId: body.targetSessionId ?? null,

@@ -56,6 +56,31 @@ export async function PATCH(
       body.idempotencyKey ||
       `web:${crypto.randomUUID()}`;
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey,
+        operationType: "SUPERVISOR_EDIT_SESSION",
+        targetScope: `intern:${body.internId}`,
+        actorUserId: actor.internId,
+        actorDiscordUserId: actor.discordUserId,
+        payload: {
+          internId: body.internId,
+          targetSessionId: sessionId,
+          actionType: body.actionType,
+          attendanceDate: body.attendanceDate ?? null,
+          startTimestamp: body.startTimestamp ?? null,
+          endTimestamp: body.endTimestamp ?? null,
+          status: body.status ?? null,
+          remarks: body.remarks ?? null,
+          reason: body.reason,
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const result = await runtime.dataService.applySupervisorAdjustment({
       internId: body.internId,
       targetSessionId: sessionId,

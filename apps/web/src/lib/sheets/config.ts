@@ -2,7 +2,10 @@ import { z } from "zod";
 import { API_ERROR_CODES } from "@hiraiya/core";
 import { SheetsDataError } from "./errors";
 
-export type WriterCoordinationMode = "single_instance" | "upstash_redis";
+export type WriterCoordinationMode =
+  | "single_instance"
+  | "upstash_redis"
+  | "upstash_pc_writer";
 
 export const GoogleSheetsEnvSchema = z.object({
   GOOGLE_SHEETS_SPREADSHEET_ID: z.string().min(10, "GOOGLE_SHEETS_SPREADSHEET_ID is required"),
@@ -14,7 +17,9 @@ export const GoogleSheetsEnvSchema = z.object({
     .min(32, "GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY is required"),
   GOOGLE_SHEETS_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
   GOOGLE_SHEETS_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(3),
-  WRITER_COORDINATION_MODE: z.enum(["single_instance", "upstash_redis"]).default("single_instance"),
+  WRITER_COORDINATION_MODE: z
+    .enum(["single_instance", "upstash_redis", "upstash_pc_writer"])
+    .default("single_instance"),
   SINGLE_INSTANCE_WRITER_MODE: z
     .enum(["true", "false"])
     .default("true")
@@ -23,6 +28,9 @@ export const GoogleSheetsEnvSchema = z.object({
   UPSTASH_REDIS_REST_URL: z.string().trim().optional(),
   UPSTASH_REDIS_REST_TOKEN: z.string().trim().optional(),
   REDIS_KEY_NAMESPACE: z.string().trim().optional(),
+  WRITE_COMMAND_SIGNING_SECRET: z.string().trim().optional(),
+  SESSION_SECRET: z.string().trim().optional(),
+  BOT_API_SHARED_SECRET: z.string().trim().optional(),
   DISTRIBUTED_WRITES_ENABLED: z
     .enum(["true", "false"])
     .default("false")
@@ -41,6 +49,7 @@ export interface GoogleSheetsConfig {
   readonly singleInstanceWriterMode: boolean;
   readonly distributedWritesEnabled: boolean;
   readonly cacheTtlMs: number;
+  readonly writeCommandSigningSecret: string | null;
   readonly upstashRedis: {
     readonly restUrl: string;
     readonly restToken: string;
@@ -94,16 +103,17 @@ export function parseGoogleSheetsConfig(
       singleInstanceWriterMode: true,
       distributedWritesEnabled: true,
       cacheTtlMs: parsed.data.SHEETS_CACHE_TTL_MS ?? 5000,
+      writeCommandSigningSecret: null,
       upstashRedis: null,
     };
   }
 
-  // Distributed serverless mode (`upstash_redis`)
+  // Distributed serverless modes (`upstash_redis` and `upstash_pc_writer`)
   if (parsed.data.SINGLE_INSTANCE_WRITER_MODE) {
     throw new SheetsDataError({
       code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
       message:
-        "Invalid coordination configuration: WRITER_COORDINATION_MODE=upstash_redis requires SINGLE_INSTANCE_WRITER_MODE=false.",
+        `Invalid coordination configuration: WRITER_COORDINATION_MODE=${mode} requires SINGLE_INSTANCE_WRITER_MODE=false.`,
       statusCode: 500,
     });
   }
@@ -169,16 +179,44 @@ export function parseGoogleSheetsConfig(
     });
   }
 
+  let writeCommandSigningSecret: string | null = null;
+  if (mode === "upstash_pc_writer") {
+    const rawCmdSecret = parsed.data.WRITE_COMMAND_SIGNING_SECRET ?? "";
+    if (rawCmdSecret.length < 32) {
+      throw new SheetsDataError({
+        code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+        message:
+          "WRITER_COORDINATION_MODE=upstash_pc_writer requires WRITE_COMMAND_SIGNING_SECRET (>= 32 chars).",
+        statusCode: 500,
+        details: { issues: ["WRITE_COMMAND_SIGNING_SECRET"] },
+      });
+    }
+    if (
+      (parsed.data.SESSION_SECRET && rawCmdSecret === parsed.data.SESSION_SECRET) ||
+      (parsed.data.BOT_API_SHARED_SECRET && rawCmdSecret === parsed.data.BOT_API_SHARED_SECRET)
+    ) {
+      throw new SheetsDataError({
+        code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+        message:
+          "WRITE_COMMAND_SIGNING_SECRET must be distinct from SESSION_SECRET and BOT_API_SHARED_SECRET.",
+        statusCode: 500,
+        details: { issues: ["WRITE_COMMAND_SIGNING_SECRET"] },
+      });
+    }
+    writeCommandSigningSecret = rawCmdSecret;
+  }
+
   return {
     spreadsheetId: parsed.data.GOOGLE_SHEETS_SPREADSHEET_ID,
     serviceAccountEmail: parsed.data.GOOGLE_SERVICE_ACCOUNT_EMAIL,
     privateKey: parsed.data.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY.replace(/\\n/g, "\n"),
     timeoutMs: parsed.data.GOOGLE_SHEETS_TIMEOUT_MS,
     maxRetries: parsed.data.GOOGLE_SHEETS_MAX_RETRIES,
-    coordinationMode: "upstash_redis",
+    coordinationMode: mode,
     singleInstanceWriterMode: false,
     distributedWritesEnabled: parsed.data.DISTRIBUTED_WRITES_ENABLED,
     cacheTtlMs: 0,
+    writeCommandSigningSecret,
     upstashRedis: {
       restUrl: restUrl.replace(/\/+$/, ""),
       restToken,

@@ -10,3 +10,4 @@ export * from "./attendance/validation";
 export * from "./attendance/scheduling";
 export * from "./attendance/summaries";
 export * from "./auth/bot-signing";
+export * from "./writer/command-protocol";

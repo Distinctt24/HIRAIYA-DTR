@@ -434,5 +434,41 @@ describe("Bot API Client & Shared v1 Canonical Signing Protocol (Offline)", () =
     );
     expect(redacted).not.toContain(TEST_BYPASS_SECRET);
     expect(redacted).toContain("[REDACTED]");
+
+    // HTTP 202 PENDING_OR_UNCERTAIN must NEVER be returned as a confirmed Time In success
+    const pendingFetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              outcome: "PENDING_OR_UNCERTAIN",
+              commandId: "CMD-12345678-aaaa-bbbb",
+              state: "QUEUED",
+              statusUrl: "/api/operations/CMD-12345678-aaaa-bbbb",
+              message: "Operation is awaiting authoritative confirmation.",
+            },
+          }),
+          { status: 202, headers: { "content-type": "application/json" } },
+        ),
+    ) as unknown as typeof fetch;
+
+    const pendingClient = new HttpSharedAttendanceApiClient({
+      baseUrl: AUTHORIZED_STAGING_ORIGIN,
+      sharedSecret: TEST_SECRET,
+      vercelProtectionBypassSecret: TEST_BYPASS_SECRET,
+      maxRetries: 2,
+      fetchImpl: pendingFetch,
+      sleep: async () => {},
+    });
+
+    await expect(
+      pendingClient.timeIn({ discordUserId: "D-1", idempotencyKey: "discord:pending-1" }),
+    ).rejects.toMatchObject({
+      code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+      statusCode: 202,
+      retryable: false,
+    });
+    expect(pendingFetch).toHaveBeenCalledTimes(1);
   });
 });

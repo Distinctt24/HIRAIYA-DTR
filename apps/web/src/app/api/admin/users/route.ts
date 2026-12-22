@@ -96,6 +96,37 @@ async function handleAdminUserMutation(request: Request, mode: "create_only" | "
       status: body.status,
     });
 
+    if (runtime.mutationDispatcher) {
+      const dispatched = await runtime.mutationDispatcher.dispatchAndAwait({
+        idempotencyKey: idempotencyKey ?? `admin-user:${crypto.randomUUID()}`,
+        operationType: mode === "create_only" ? "ADMIN_CREATE_USER" : "ADMIN_UPDATE_USER",
+        targetScope: "tab:interns",
+        actorUserId: actor.internId,
+        actorDiscordUserId: actor.discordUserId,
+        payload: {
+          mode,
+          internId: body.internId,
+          discordUserId: body.discordUserId.trim(),
+          fullName: body.fullName,
+          email: body.email ?? "",
+          school: body.school,
+          course: body.course,
+          team: body.team,
+          role: body.role,
+          canEditAttendance: body.canEditAttendance,
+          supervisorId: body.supervisorId?.trim() ?? "",
+          requiredMinutes: body.requiredMinutes,
+          startDate: body.startDate,
+          status: body.status,
+          expectedRevision: body.expectedRevision ?? null,
+        },
+      });
+      return jsonSuccess(
+        dispatched.outcome === "SUCCEEDED" ? dispatched.data : dispatched,
+        dispatched.statusCode,
+      );
+    }
+
     const now = runtime.nowIso();
 
     const outcome = await runtime.locks.withNamedLock("tab:interns", async () => {
