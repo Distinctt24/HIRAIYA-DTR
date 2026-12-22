@@ -24,7 +24,7 @@ export async function GET(
       users: runtime.users,
       nowDate: new Date(runtime.nowMs()),
     });
-    runtime.rateLimiter.assertAllowed(
+    await runtime.rateLimiter.assertAllowed(
       RATE_LIMIT_RULES.REPORT_EXPORT,
       actor.internId,
       runtime.nowMs(),

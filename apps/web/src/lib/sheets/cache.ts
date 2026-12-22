@@ -71,10 +71,12 @@ export class CachedSheetsTransport implements SheetsTransport {
       return this.inner.getValues(range);
     }
 
-    const now = this.nowMs();
-    const cached = this.cache.get(range);
-    if (cached && cached.expiresAt > now) {
-      return cached.rows.map((r) => [...r]);
+    if (this.ttlMs > 0) {
+      const now = this.nowMs();
+      const cached = this.cache.get(range);
+      if (cached && cached.expiresAt > now) {
+        return cached.rows.map((r) => [...r]);
+      }
     }
 
     const startVersion = this.getTabVersion(tab);
@@ -89,8 +91,8 @@ export class CachedSheetsTransport implements SheetsTransport {
 
     try {
       const rows = await promise;
-      // Only populate cache if no write invalidated this tab while our read was in-flight
-      if (this.getTabVersion(tab) === startVersion) {
+      // Only populate cross-request cache when ttlMs > 0 and no write invalidated this tab
+      if (this.ttlMs > 0 && this.getTabVersion(tab) === startVersion) {
         this.cache.set(range, {
           rows: rows.map((r) => [...r]),
           expiresAt: this.nowMs() + this.ttlMs,

@@ -21,7 +21,7 @@ export async function GET(request: Request) {
       users: runtime.users,
       nowDate: new Date(runtime.nowMs()),
     });
-    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
+    await runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
 
     const url = new URL(request.url);
     const targetInternId = url.searchParams.get("internId")?.trim() || actor.internId;

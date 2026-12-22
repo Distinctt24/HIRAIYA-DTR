@@ -38,12 +38,27 @@ export function extractClientIp(request: Request, trustedProxyCount: number): st
   return request.headers.get("x-real-ip")?.trim() || "direct-client";
 }
 
+export interface RateLimitCheckResult {
+  readonly allowed: boolean;
+  readonly retryAfterSeconds: number;
+  readonly remaining: number;
+}
+
+export interface RateLimiterLike {
+  check(
+    rule: RateLimitRule,
+    subjectKey: string,
+    nowMs?: number,
+  ): RateLimitCheckResult | Promise<RateLimitCheckResult>;
+  assertAllowed(rule: RateLimitRule, subjectKey: string, nowMs?: number): void | Promise<void>;
+}
+
 /**
  * Single-instance in-memory sliding-window rate limiter.
  * Limitation: counters reset on process restart and do not coordinate across
  * multiple instances; suitable for the single-instance MVP architecture.
  */
-export class SlidingWindowRateLimiter {
+export class SlidingWindowRateLimiter implements RateLimiterLike {
   private readonly hits = new Map<string, number[]>();
 
   public check(

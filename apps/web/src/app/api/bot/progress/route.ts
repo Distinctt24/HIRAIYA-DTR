@@ -11,7 +11,7 @@ import { SheetsDataError } from "@/lib/sheets/errors";
 export async function GET(request: Request) {
   try {
     const runtime = getAppRuntime();
-    verifyBotHmacRequest({
+    await verifyBotHmacRequest({
       request,
       rawBody: "",
       secret: runtime.authConfig.botApiSharedSecret,
@@ -29,7 +29,7 @@ export async function GET(request: Request) {
       });
     }
 
-    runtime.rateLimiter.assertAllowed(
+    await runtime.rateLimiter.assertAllowed(
       RATE_LIMIT_RULES.BOT_MUTATION,
       `discord:${discordUserId}`,
       runtime.nowMs(),

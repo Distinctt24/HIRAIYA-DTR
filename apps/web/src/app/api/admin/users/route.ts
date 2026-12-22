@@ -42,7 +42,7 @@ export async function GET(request: Request) {
       nowDate: new Date(runtime.nowMs()),
     });
     assertRole(actor, ["ADMIN"]);
-    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
+    await runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
 
     const users = await runtime.users.listAll();
     const userRevisions: Record<string, string> = {};
@@ -67,7 +67,7 @@ async function handleAdminUserMutation(request: Request, mode: "create_only" | "
       nowDate: new Date(runtime.nowMs()),
     });
     assertRole(actor, ["ADMIN"]);
-    runtime.rateLimiter.assertAllowed(
+    await runtime.rateLimiter.assertAllowed(
       RATE_LIMIT_RULES.ADMIN_MUTATION,
       actor.internId,
       runtime.nowMs(),

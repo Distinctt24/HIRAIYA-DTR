@@ -138,11 +138,15 @@ export function buildCookieOptions(params: {
   };
 }
 
+export interface OAuthStateNonceStoreLike {
+  consumeOnce(state: string, nowMs?: number): boolean | Promise<boolean>;
+}
+
 /**
  * Single-use OAuth state consumption tracker preventing replay of an already-used
  * state cookie within its 10-minute lifetime (single-instance MVP store).
  */
-export class OAuthStateNonceStore {
+export class OAuthStateNonceStore implements OAuthStateNonceStoreLike {
   private readonly consumed = new Map<string, number>();
 
   public consumeOnce(state: string, nowMs = Date.now()): boolean {

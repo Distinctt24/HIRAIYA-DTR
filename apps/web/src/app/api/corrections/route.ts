@@ -24,7 +24,7 @@ export async function GET(request: Request) {
       users: runtime.users,
       nowDate: new Date(runtime.nowMs()),
     });
-    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
+    await runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
 
     if (actor.role === "INTERN") {
       const requests = await runtime.corrections.listByIntern(actor.internId);
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
     });
     assertRole(actor, ["INTERN"]);
 
-    runtime.rateLimiter.assertAllowed(
+    await runtime.rateLimiter.assertAllowed(
       RATE_LIMIT_RULES.WEB_MUTATION,
       actor.internId,
       runtime.nowMs(),

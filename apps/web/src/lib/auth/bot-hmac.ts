@@ -44,12 +44,16 @@ export function signBotRequest(params: {
   return crypto.createHmac("sha256", params.secret).update(canonical, "utf8").digest("hex");
 }
 
+export interface BotNonceReplayCacheLike {
+  recordAndCheckUnique(nonce: string, nowMs?: number): boolean | Promise<boolean>;
+}
+
 /**
  * Single-instance in-memory nonce replay cache.
  * Limitation: cleared on process restart; persistent idempotency keys in Google
  * Sheets remain the authoritative duplicate-write safeguard across restarts.
  */
-export class NonceReplayCache {
+export class NonceReplayCache implements BotNonceReplayCacheLike {
   private readonly seen = new Map<string, number>();
 
   public recordAndCheckUnique(nonce: string, nowMs = Date.now()): boolean {
@@ -68,13 +72,13 @@ export class NonceReplayCache {
   }
 }
 
-export function verifyBotHmacRequest(params: {
+export async function verifyBotHmacRequest(params: {
   request: Request;
   rawBody: string;
   secret: string;
-  nonceCache: NonceReplayCache;
+  nonceCache: BotNonceReplayCacheLike;
   nowMs?: number;
-}): { idempotencyKey: string | null } {
+}): Promise<{ idempotencyKey: string | null }> {
   const nowMs = params.nowMs ?? Date.now();
   const version = params.request.headers.get(BOT_VERSION_HEADER)?.trim();
   const timestampRaw = params.request.headers.get(BOT_TIMESTAMP_HEADER)?.trim();
@@ -153,7 +157,7 @@ export function verifyBotHmacRequest(params: {
     });
   }
 
-  if (!params.nonceCache.recordAndCheckUnique(nonce, nowMs)) {
+  if (!(await params.nonceCache.recordAndCheckUnique(nonce, nowMs))) {
     throw new SheetsDataError({
       code: API_ERROR_CODES.UNAUTHORIZED,
       message: "Replayed bot request detected.",

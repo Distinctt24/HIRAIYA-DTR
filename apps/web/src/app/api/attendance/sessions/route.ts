@@ -26,7 +26,7 @@ export async function POST(request: Request) {
       users: runtime.users,
       nowDate: new Date(runtime.nowMs()),
     });
-    runtime.rateLimiter.assertAllowed(
+    await runtime.rateLimiter.assertAllowed(
       RATE_LIMIT_RULES.WEB_MUTATION,
       actor.internId,
       runtime.nowMs(),

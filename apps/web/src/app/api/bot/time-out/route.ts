@@ -15,7 +15,7 @@ export async function POST(request: Request) {
   try {
     const runtime = getAppRuntime();
     const rawBody = await readBoundedRawBody(request);
-    const { idempotencyKey } = verifyBotHmacRequest({
+    const { idempotencyKey } = await verifyBotHmacRequest({
       request,
       rawBody,
       secret: runtime.authConfig.botApiSharedSecret,
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     }
 
     const body = parseBoundedJson(rawBody, BotTimeMutationSchema);
-    runtime.rateLimiter.assertAllowed(
+    await runtime.rateLimiter.assertAllowed(
       RATE_LIMIT_RULES.BOT_MUTATION,
       `discord:${body.discordUserId}`,
       runtime.nowMs(),

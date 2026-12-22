@@ -46,7 +46,11 @@ export async function GET(request: Request) {
   try {
     const runtime = getAppRuntime();
     const clientIp = extractClientIp(request, runtime.authConfig.trustedProxyCount);
-    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.OAUTH_CALLBACK, clientIp, runtime.nowMs());
+    await runtime.rateLimiter.assertAllowed(
+      RATE_LIMIT_RULES.OAUTH_CALLBACK,
+      clientIp,
+      runtime.nowMs(),
+    );
 
     const url = new URL(request.url);
     const providerError = url.searchParams.get("error")?.trim();
@@ -106,7 +110,7 @@ export async function GET(request: Request) {
       });
     }
 
-    if (!runtime.oauthStateStore.consumeOnce(verifiedState.state, runtime.nowMs())) {
+    if (!(await runtime.oauthStateStore.consumeOnce(verifiedState.state, runtime.nowMs()))) {
       if (browserRequest) {
         return redirectLoginWithError(
           runtime.authConfig.appBaseUrl,

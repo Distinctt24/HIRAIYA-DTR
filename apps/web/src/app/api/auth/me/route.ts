@@ -18,7 +18,11 @@ export async function GET(request: Request) {
       nowDate: new Date(runtime.nowMs()),
     });
 
-    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
+    await runtime.rateLimiter.assertAllowed(
+      RATE_LIMIT_RULES.WEB_READ,
+      actor.internId,
+      runtime.nowMs(),
+    );
 
     return jsonSuccess({
       internId: actor.internId,

@@ -9,6 +9,7 @@ import type {
 } from "@hiraiya/core";
 import {
   AttendanceDataService,
+  CachedSheetsTransport,
   GoogleSheetsTransport,
   InProcessWriteLockManager,
   SheetsAdminAuditRepository,
@@ -19,11 +20,18 @@ import {
   SheetsUserRepository,
   parseGoogleSheetsConfig,
 } from "@/lib/sheets";
-import { NonceReplayCache } from "./bot-hmac";
+import {
+  FetchUpstashCommandClient,
+  UpstashBotNonceReplayCache,
+  UpstashOAuthStateNonceStore,
+  UpstashRateLimiter,
+  UpstashRedisWriteLockManager,
+} from "@/lib/state/upstash-rest";
+import { NonceReplayCache, type BotNonceReplayCacheLike } from "./bot-hmac";
 import { parseAuthConfig, type AuthConfig } from "./config";
 import { FetchDiscordOAuthClient, type DiscordOAuthClient } from "./discord-oauth";
-import { SlidingWindowRateLimiter } from "./rate-limit";
-import { OAuthStateNonceStore } from "./session";
+import { SlidingWindowRateLimiter, type RateLimiterLike } from "./rate-limit";
+import { OAuthStateNonceStore, type OAuthStateNonceStoreLike } from "./session";
 
 export interface AppRuntime {
   readonly authConfig: AuthConfig;
@@ -36,9 +44,9 @@ export interface AppRuntime {
   readonly holidays: HolidayRepository;
   readonly locks: WriteLockManager;
   readonly dataService: AttendanceDataService;
-  readonly nonceCache: NonceReplayCache;
-  readonly oauthStateStore: OAuthStateNonceStore;
-  readonly rateLimiter: SlidingWindowRateLimiter;
+  readonly nonceCache: BotNonceReplayCacheLike;
+  readonly oauthStateStore: OAuthStateNonceStoreLike;
+  readonly rateLimiter: RateLimiterLike;
   readonly nowIso: () => string;
   readonly nowMs: () => number;
 }
@@ -56,7 +64,10 @@ export function getAppRuntime(): AppRuntime {
 
   const authConfig = parseAuthConfig();
   const sheetsConfig = parseGoogleSheetsConfig();
-  const transport = new GoogleSheetsTransport(sheetsConfig);
+  const rawTransport = new GoogleSheetsTransport(sheetsConfig);
+  const transport = new CachedSheetsTransport(rawTransport, {
+    ttlMs: sheetsConfig.cacheTtlMs,
+  });
 
   const users = new SheetsUserRepository(transport);
   const attendance = new SheetsAttendanceRepository(transport);
@@ -64,7 +75,31 @@ export function getAppRuntime(): AppRuntime {
   const auditLogs = new SheetsAuditLogRepository(transport);
   const adminAudit = new SheetsAdminAuditRepository(transport);
   const holidays = new SheetsHolidayRepository(transport);
-  const locks = new InProcessWriteLockManager();
+
+  let locks: WriteLockManager;
+  let nonceCache: BotNonceReplayCacheLike;
+  let oauthStateStore: OAuthStateNonceStoreLike;
+  let rateLimiter: RateLimiterLike;
+
+  if (sheetsConfig.coordinationMode === "upstash_redis" && sheetsConfig.upstashRedis) {
+    const redisClient = new FetchUpstashCommandClient({
+      restUrl: sheetsConfig.upstashRedis.restUrl,
+      restToken: sheetsConfig.upstashRedis.restToken,
+    });
+    const ns = sheetsConfig.upstashRedis.namespace;
+    locks = new UpstashRedisWriteLockManager(redisClient, ns, {
+      writesEnabled: sheetsConfig.distributedWritesEnabled,
+    });
+    nonceCache = new UpstashBotNonceReplayCache(redisClient, ns);
+    oauthStateStore = new UpstashOAuthStateNonceStore(redisClient, ns);
+    rateLimiter = new UpstashRateLimiter(redisClient, ns);
+  } else {
+    locks = new InProcessWriteLockManager();
+    nonceCache = new NonceReplayCache();
+    oauthStateStore = new OAuthStateNonceStore();
+    rateLimiter = new SlidingWindowRateLimiter();
+  }
+
   const dataService = new AttendanceDataService({
     users,
     attendance,
@@ -85,9 +120,9 @@ export function getAppRuntime(): AppRuntime {
     holidays,
     locks,
     dataService,
-    nonceCache: new NonceReplayCache(),
-    oauthStateStore: new OAuthStateNonceStore(),
-    rateLimiter: new SlidingWindowRateLimiter(),
+    nonceCache,
+    oauthStateStore,
+    rateLimiter,
     nowIso: () => new Date().toISOString(),
     nowMs: () => Date.now(),
   };

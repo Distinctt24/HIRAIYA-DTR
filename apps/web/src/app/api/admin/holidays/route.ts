@@ -28,7 +28,7 @@ export async function GET(request: Request) {
       nowDate: new Date(runtime.nowMs()),
     });
     assertRole(actor, ["ADMIN", "SUPERVISOR"]);
-    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
+    await runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.WEB_READ, actor.internId, runtime.nowMs());
 
     const holidays = await runtime.holidays.listAll();
     const calendarVersion = computeCalendarRevision(holidays);
@@ -50,7 +50,7 @@ export async function PUT(request: Request) {
       nowDate: new Date(runtime.nowMs()),
     });
     assertRole(actor, ["ADMIN"]);
-    runtime.rateLimiter.assertAllowed(
+    await runtime.rateLimiter.assertAllowed(
       RATE_LIMIT_RULES.ADMIN_MUTATION,
       actor.internId,
       runtime.nowMs(),

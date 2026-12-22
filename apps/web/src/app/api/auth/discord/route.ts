@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   try {
     const runtime = getAppRuntime();
     const clientIp = extractClientIp(request, runtime.authConfig.trustedProxyCount);
-    runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.OAUTH_LOGIN, clientIp, runtime.nowMs());
+    await runtime.rateLimiter.assertAllowed(RATE_LIMIT_RULES.OAUTH_LOGIN, clientIp, runtime.nowMs());
 
     const url = new URL(request.url);
     const redirectTo = validateRedirectPath(url.searchParams.get("redirectTo"));
