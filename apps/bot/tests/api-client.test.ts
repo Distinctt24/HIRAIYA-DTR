@@ -312,6 +312,7 @@ describe("Bot API Client & Shared v1 Canonical Signing Protocol (Offline)", () =
     });
     expect(validStaging.BOT_SHARED_API_BASE_URL).toBe(AUTHORIZED_STAGING_ORIGIN);
     expect(validStaging.VERCEL_AUTOMATION_BYPASS_SECRET).toBe(TEST_BYPASS_SECRET);
+    expect(validStaging.BOT_API_TIMEOUT_MS).toBe(15000);
 
     // Valid local dev env with empty/omitted bypass secret passes
     const validLocal = parseBotEnv({

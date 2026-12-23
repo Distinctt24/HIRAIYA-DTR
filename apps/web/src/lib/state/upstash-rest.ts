@@ -71,9 +71,18 @@ export class FetchUpstashCommandClient implements UpstashCommandClient {
     }
 
     if (!response.ok) {
+      let safeRedisError: string | null = null;
+      try {
+        const errJson = (await response.json()) as { error?: unknown };
+        if (typeof errJson?.error === "string" && errJson.error.includes("BUSYGROUP")) {
+          safeRedisError = "BUSYGROUP Consumer Group name already exists";
+        }
+      } catch {
+        // Ignore unreadable error bodies
+      }
       throw new SheetsDataError({
         code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
-        message: "Distributed coordination service rejected the request.",
+        message: safeRedisError ?? "Distributed coordination service rejected the request.",
         statusCode: 503,
         retryable: response.status >= 500 || response.status === 429,
       });

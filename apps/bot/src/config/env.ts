@@ -32,7 +32,7 @@ export const BotEnvSchema = z.object({
   BOT_SHARED_API_BASE_URL: z.string().url("BOT_SHARED_API_BASE_URL must be a valid URL"),
   BOT_API_SHARED_SECRET: z.string().min(32, "BOT_API_SHARED_SECRET must be at least 32 chars"),
   VERCEL_AUTOMATION_BYPASS_SECRET: OptionalBypassSecretSchema,
-  BOT_API_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(8000),
+  BOT_API_TIMEOUT_MS: z.coerce.number().int().min(1000).max(30000).default(15000),
   BOT_API_MAX_RETRIES: z.coerce.number().int().min(0).max(4).default(2),
   APP_BASE_URL: z.string().url("APP_BASE_URL must be a valid URL"),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),

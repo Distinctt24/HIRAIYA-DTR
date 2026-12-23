@@ -232,7 +232,7 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
     this.redactedSecrets = trimmedBypass
       ? [this.sharedSecret, trimmedBypass]
       : [this.sharedSecret];
-    this.timeoutMs = options.timeoutMs ?? 8000;
+    this.timeoutMs = options.timeoutMs ?? 15000;
     this.maxRetries = options.maxRetries ?? 2;
     this.maxRetryDelayMs = options.maxRetryDelayMs ?? 3000;
     this.fetchImpl = options.fetchImpl ?? fetch;

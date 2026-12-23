@@ -22,7 +22,10 @@ import {
   type BatchUpdateValueRange,
   type SheetsTransport,
 } from "@/lib/sheets";
-import type { UpstashCommandClient } from "@/lib/state/upstash-rest";
+import {
+  FetchUpstashCommandClient,
+  type UpstashCommandClient,
+} from "@/lib/state/upstash-rest";
 import { createSignedWriteCommand } from "@/lib/writer/command-signing";
 import {
   UpstashMutationDispatcher,
@@ -941,5 +944,49 @@ describe("Phase 10E Pre-Cutover Engineering Hardening — Admin Writer & 20–30
     ).rejects.toMatchObject({ statusCode: 503 });
 
     await env.worker.stop();
+  });
+
+  it("PART 1 REGRESSION: handles Upstash HTTP 400 BUSYGROUP cleanly on PC writer restart and preserves identical payloadSha256 across idempotent TIME_IN retries", async () => {
+    // 1. FetchUpstashCommandClient surfaces safe BUSYGROUP message on HTTP 400 so ensureConsumerGroup succeeds on restart
+    const fakeBusyGroupFetch = (async () =>
+      new Response(
+        JSON.stringify({ error: "BUSYGROUP Consumer Group name already exists" }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch;
+
+    const upstashClient = new FetchUpstashCommandClient(
+      { restUrl: "https://example.upstash.io", restToken: "test-token-1234567890" },
+      fakeBusyGroupFetch,
+    );
+    const queue = new UpstashWriteCommandQueue({
+      client: upstashClient,
+      namespace: NAMESPACE,
+      signingSecret: CMD_SECRET,
+    });
+    await expect(queue.ensureConsumerGroup()).resolves.toBeUndefined();
+
+    // 2. Two TIME_IN commands with the same idempotencyKey issued 8 seconds apart (no volatile requestedAt)
+    // produce identical payloadSha256 and cleanly replay without 409 IDEMPOTENCY_CONFLICT
+    const cmd1 = createSignedWriteCommand({
+      idempotencyKey: "discord:1585205567004348519",
+      namespace: NAMESPACE,
+      operationType: "TIME_IN",
+      targetScope: "intern:INT-001",
+      actorUserId: "INT-001",
+      payload: { discordUserId: "800000000000000001", source: "DISCORD" },
+      signingSecret: CMD_SECRET,
+      nowMs: 1_800_000_000_000,
+    });
+    const cmd2 = createSignedWriteCommand({
+      idempotencyKey: "discord:1585205567004348519",
+      namespace: NAMESPACE,
+      operationType: "TIME_IN",
+      targetScope: "intern:INT-001",
+      actorUserId: "INT-001",
+      payload: { discordUserId: "800000000000000001", source: "DISCORD" },
+      signingSecret: CMD_SECRET,
+      nowMs: 1_800_000_008_000,
+    });
+    expect(cmd1.payloadSha256).toBe(cmd2.payloadSha256);
   });
 });

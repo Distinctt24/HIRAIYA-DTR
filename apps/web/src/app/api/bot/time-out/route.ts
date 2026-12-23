@@ -56,7 +56,6 @@ export async function POST(request: Request) {
         actorDiscordUserId: intern.discordUserId,
         payload: {
           discordUserId: body.discordUserId,
-          requestedAt: runtime.nowIso(),
         },
       });
       return jsonSuccess(
