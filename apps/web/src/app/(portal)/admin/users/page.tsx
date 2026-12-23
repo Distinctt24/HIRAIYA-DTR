@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { ArrowLeft, Info } from "lucide-react";
 import { DEFAULT_ATTENDANCE_POLICY } from "@hiraiya/core";
+import { AdminRegistrationsPanel } from "@/components/admin/admin-registrations-panel";
 import { AdminUsersManager } from "@/components/admin/admin-users-manager";
+import { getAppRuntime } from "@/lib/auth";
 import { AlertBanner } from "@/components/ui/alert-banner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -17,6 +19,16 @@ export default async function AdminUsersPage() {
   const result = await loadAdminUsersPageData(admin);
   const defaultStartDate =
     extractManilaDateAndTime(new Date().toISOString())?.dateYmd ?? "2026-12-21";
+
+  let registrationRequests: import("@hiraiya/core").RegistrationRequest[] = [];
+  try {
+    const runtime = getAppRuntime();
+    if (runtime.registrations) {
+      registrationRequests = await runtime.registrations.listAll();
+    }
+  } catch {
+    // Gracefully omit on legacy 8-tab sheets without Registration Requests tab
+  }
 
   return (
     <div className="space-y-6">
@@ -56,15 +68,20 @@ export default async function AdminUsersPage() {
             defaultStartDate={defaultStartDate}
           />
 
+          <AdminRegistrationsPanel
+            initialRequests={registrationRequests}
+            eligibleSupervisors={result.data.eligibleSupervisors}
+            defaultStartDate={defaultStartDate}
+          />
+
           <Card className="bg-surface-secondary">
             <CardContent className="flex items-start gap-2.5 py-3.5 text-xs text-ink-secondary">
               <Info className="mt-0.5 h-4 w-4 shrink-0 text-brand-slate" aria-hidden="true" />
               <p>
-                Account changes are persisted directly to the authoritative <code>Interns</code>{" "}
-                tab under single-writer locking. Dedicated administrative change-audit logging is
-                not yet part of the seven-tab MVP schema and is tracked as a pre-production
-                enhancement; attendance <code>Adjustment Logs</code> remain strictly reserved for
-                attendance mutations.
+                Account, permission (<code>ONBOARDING_REVIEW</code>), and registration changes are
+                persisted through the authoritative single PC writer and recorded in{" "}
+                <code>Admin Audit Logs</code>. Attendance <code>Adjustment Logs</code> remain
+                strictly reserved for attendance mutations.
               </p>
             </CardContent>
           </Card>

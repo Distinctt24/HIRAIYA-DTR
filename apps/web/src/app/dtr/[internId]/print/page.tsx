@@ -4,11 +4,14 @@ import { HiraiyaEmblem, HiraiyaWordmark } from "@/components/brand/hiraiya-logo"
 import { DtrConsolidatedDocument } from "@/components/dtr/dtr-consolidated-document";
 import { DtrMonthlyDocument } from "@/components/dtr/dtr-monthly-document";
 import { DtrPrintToolbar } from "@/components/dtr/dtr-print-toolbar";
+import { DtrShiftRecordsSection } from "@/components/dtr/dtr-shift-records-section";
 import { Button } from "@/components/ui/button";
+import { getAppRuntime } from "@/lib/auth";
 import { requirePageAccess } from "@/lib/auth/page-guard";
 import { resolveDtrEnvironmentDesignation } from "@/lib/dtr/environment-designation";
 import { loadAuthoritativeDtrReport } from "@/lib/dtr/load-dtr-report";
 import { isValidDtrMonthKey } from "@/lib/dtr/reporting-model";
+import { buildShiftDtrReportRows, type ShiftDtrReportRow } from "@/lib/dtr/shift-reporting";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +58,20 @@ export default async function DtrPrintPage({
   const rawMode = query.mode?.trim().toLowerCase();
   const envDesignation = resolveDtrEnvironmentDesignation();
   const fallbackMonth = getCurrentManilaMonthKey();
+
+  let allShiftRows: ShiftDtrReportRow[] = [];
+  try {
+    const runtime = getAppRuntime();
+    if (runtime.shiftService) {
+      const snaps = await runtime.shiftService.listShiftSnapshots(
+        internId,
+        new Date().toISOString(),
+      );
+      allShiftRows = buildShiftDtrReportRows(snaps);
+    }
+  } catch {
+    // Gracefully omit on legacy 8-tab sheets without Shift Events tab
+  }
 
   // Reject unrecognized mode explicitly
   if (rawMode !== undefined && rawMode !== "" && rawMode !== "monthly" && rawMode !== "consolidated") {
@@ -169,6 +186,8 @@ export default async function DtrPrintPage({
           report={result.data}
           isNonProductionEnvironment={envDesignation.isTestOrReviewCopy}
         />
+
+        <DtrShiftRecordsSection rows={allShiftRows} />
       </main>
     );
   }
@@ -258,6 +277,14 @@ export default async function DtrPrintPage({
       <DtrMonthlyDocument
         report={result.data}
         isNonProductionEnvironment={envDesignation.isTestOrReviewCopy}
+      />
+
+      <DtrShiftRecordsSection
+        rows={allShiftRows.filter((r) =>
+          result.data.period.monthKey
+            ? r.attributionDate.startsWith(result.data.period.monthKey)
+            : true,
+        )}
       />
     </main>
   );

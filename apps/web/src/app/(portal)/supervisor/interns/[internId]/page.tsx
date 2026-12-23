@@ -11,7 +11,9 @@ import {
   formatMinutesAsHours,
 } from "@hiraiya/core";
 import { extractManilaDateAndTime } from "@/lib/attendance/adjustment";
+import { LiveShiftTimerCard } from "@/components/shift/LiveShiftTimerCard";
 import { AttendanceAdjustmentPanel } from "@/components/supervisor/attendance-adjustment-panel";
+import { getAppRuntime } from "@/lib/auth";
 import { AlertBanner } from "@/components/ui/alert-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,6 +40,16 @@ export default async function SupervisorInternDetailPage({
   });
 
   const result = await loadSupervisorInternDetailData(supervisor, internId);
+  const serverNowIso = new Date().toISOString();
+  let openShift = null;
+  try {
+    const runtime = getAppRuntime();
+    if (runtime.shiftService) {
+      openShift = await runtime.shiftService.getOpenShiftSnapshot(internId, serverNowIso);
+    }
+  } catch {
+    // Gracefully omit on legacy 8-tab sheets
+  }
 
   return (
     <div className="space-y-6">
@@ -82,6 +94,10 @@ export default async function SupervisorInternDetailPage({
               </Badge>
             }
           />
+
+          {openShift && (
+            <LiveShiftTimerCard snapshot={openShift} serverGeneratedAtIso={serverNowIso} />
+          )}
 
           {/* Progress KPIs */}
           <section aria-labelledby="sup-intern-progress" className="space-y-3">
