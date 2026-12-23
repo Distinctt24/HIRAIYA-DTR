@@ -32,6 +32,19 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+/**
+ * Bounded execution deadlines for already-authenticated, signed, and durably
+ * accepted write commands. Distinct from request authentication freshness
+ * (HMAC 5-minute replay window + single-use nonce).
+ * - Attendance commands (`TIME_IN`, `TIME_OUT`): 90s bounded deadline so a
+ *   20–30 intern simultaneous burst + transient Google Sheets 429 backoff
+ *   completes reliably while preserving the intern's original `issuedAt`
+ *   timestamp and still failing closed if the PC writer stalls or goes offline.
+ * - Corrections / Supervisor / Admin mutations: 180s bounded deadline.
+ */
+export const DEFAULT_ATTENDANCE_COMMAND_TTL_MS = 90_000;
+export const DEFAULT_WORKFLOW_COMMAND_TTL_MS = 180_000;
+
 export function createSignedWriteCommand(params: {
   commandId?: string;
   idempotencyKey: string;
@@ -50,7 +63,9 @@ export function createSignedWriteCommand(params: {
   }
   const nowMs = params.nowMs ?? Date.now();
   const defaultTtlMs =
-    params.operationType === "TIME_IN" || params.operationType === "TIME_OUT" ? 30_000 : 180_000;
+    params.operationType === "TIME_IN" || params.operationType === "TIME_OUT"
+      ? DEFAULT_ATTENDANCE_COMMAND_TTL_MS
+      : DEFAULT_WORKFLOW_COMMAND_TTL_MS;
   const ttlMs = params.ttlMs ?? defaultTtlMs;
   const issuedAt = new Date(nowMs).toISOString();
   const expiresAt = new Date(nowMs + ttlMs).toISOString();

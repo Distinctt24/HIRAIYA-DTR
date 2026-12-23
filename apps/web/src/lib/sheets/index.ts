@@ -7,4 +7,5 @@ export * from "./cache";
 export * from "./client";
 export * from "./repositories";
 export * from "./admin-audit";
+export * from "./admin-mutations";
 export * from "./orchestrator";

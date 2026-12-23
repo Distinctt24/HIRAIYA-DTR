@@ -1,9 +1,18 @@
 import { EmbedBuilder, MessageFlags } from "discord.js";
 import { API_ERROR_CODES, isValidIsoDate, type CorrectionRequestType } from "@hiraiya/core";
-import { BotApiError, type SharedAttendanceApiClient } from "../api/client";
+import {
+  BotApiError,
+  BotPendingOperationError,
+  type BotCorrectionResponse,
+  type BotOperationState,
+  type BotTimeInResponse,
+  type BotTimeOutResponse,
+  type SharedAttendanceApiClient,
+} from "../api/client";
 import {
   formatBotErrorEmbed,
   formatCorrectionConfirmationEmbed,
+  formatPendingOperationEmbed,
   formatProgressEmbed,
   formatTimeInEmbed,
   formatTimeOutEmbed,
@@ -128,7 +137,80 @@ export interface InteractionHandlerContext {
   readonly attendanceChannelId: string;
   readonly apiClient: SharedAttendanceApiClient;
   readonly debounceGuard?: InteractionDebounceGuard;
+  readonly pendingPollAttempts?: number;
+  readonly pendingPollIntervalMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly logError?: (message: string) => void;
+}
+
+const defaultBotSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * When a mutation returns HTTP 202 (`BotPendingOperationError`), performs a bounded,
+ * read-only owner-scoped operation-status check without creating any duplicate write.
+ * Never reports success until authoritative Google Sheets persistence is confirmed.
+ */
+async function resolvePendingOperation<T>(params: {
+  err: BotPendingOperationError;
+  discordUserId: string;
+  actionLabel: string;
+  ctx: InteractionHandlerContext;
+}): Promise<
+  | { kind: "SUCCEEDED"; data: T }
+  | { kind: "PENDING"; commandId: string; state: BotOperationState; message: string }
+> {
+  const { err, discordUserId, ctx } = params;
+  const maxPolls = ctx.pendingPollAttempts ?? 3;
+  const intervalMs = ctx.pendingPollIntervalMs ?? 1_500;
+  const sleep = ctx.sleep ?? defaultBotSleep;
+
+  let latestState: BotOperationState = err.operationState;
+  let latestMessage = err.message;
+
+  if (ctx.apiClient.getOperationStatus && err.operationState !== "AMBIGUOUS") {
+    for (let i = 0; i < maxPolls; i++) {
+      await sleep(intervalMs);
+      try {
+        const status = await ctx.apiClient.getOperationStatus({
+          commandId: err.commandId,
+          discordUserId,
+        });
+        if (!status) continue;
+        latestState = status.state;
+        if (status.state === "SUCCEEDED" && status.resultData) {
+          return { kind: "SUCCEEDED", data: status.resultData as unknown as T };
+        }
+        if (status.state === "FAILED" || status.state === "EXPIRED") {
+          throw new BotApiError({
+            code: status.errorCode ?? API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message:
+              status.errorMessage ??
+              "The attendance operation could not be completed by the authoritative writer.",
+            statusCode: status.statusCode >= 400 ? status.statusCode : 503,
+          });
+        }
+        if (status.state === "AMBIGUOUS") {
+          latestMessage =
+            status.errorMessage ??
+            "Operation outcome is currently uncertain pending authoritative Google Sheets reconciliation.";
+          break;
+        }
+      } catch (pollErr) {
+        if (pollErr instanceof BotApiError && pollErr.statusCode >= 400 && pollErr.statusCode < 500) {
+          throw pollErr;
+        }
+        // Transient status poll failure: fall back to honest pending notice with Operation ID
+        break;
+      }
+    }
+  }
+
+  return {
+    kind: "PENDING",
+    commandId: err.commandId,
+    state: latestState,
+    message: latestMessage,
+  };
 }
 
 const CORRECTION_TYPE_ALIASES: Record<string, CorrectionRequestType> = {
@@ -307,21 +389,73 @@ export async function handleAttendanceInteraction(
       const discordUserId = btn.user.id;
 
       if (btn.customId === ATTENDANCE_PANEL_IDS.TIME_IN) {
-        const res = await ctx.apiClient.timeIn({ discordUserId, idempotencyKey });
-        await btn.editReply({
-          embeds: [formatTimeInEmbed(res)],
-          allowedMentions: SAFE_ALLOWED_MENTIONS,
-        });
+        try {
+          const res = await ctx.apiClient.timeIn({ discordUserId, idempotencyKey });
+          await btn.editReply({
+            embeds: [formatTimeInEmbed(res)],
+            allowedMentions: SAFE_ALLOWED_MENTIONS,
+          });
+        } catch (err) {
+          if (err instanceof BotPendingOperationError) {
+            const resolved = await resolvePendingOperation<BotTimeInResponse>({
+              err,
+              discordUserId,
+              actionLabel: "Time In",
+              ctx,
+            });
+            await btn.editReply({
+              embeds: [
+                resolved.kind === "SUCCEEDED"
+                  ? formatTimeInEmbed(resolved.data)
+                  : formatPendingOperationEmbed({
+                      actionLabel: "Time In",
+                      commandId: resolved.commandId,
+                      state: resolved.state,
+                      message: resolved.message,
+                    }),
+              ],
+              allowedMentions: SAFE_ALLOWED_MENTIONS,
+            });
+          } else {
+            throw err;
+          }
+        }
         succeeded = true;
         return;
       }
 
       if (btn.customId === ATTENDANCE_PANEL_IDS.TIME_OUT) {
-        const res = await ctx.apiClient.timeOut({ discordUserId, idempotencyKey });
-        await btn.editReply({
-          embeds: [formatTimeOutEmbed(res)],
-          allowedMentions: SAFE_ALLOWED_MENTIONS,
-        });
+        try {
+          const res = await ctx.apiClient.timeOut({ discordUserId, idempotencyKey });
+          await btn.editReply({
+            embeds: [formatTimeOutEmbed(res)],
+            allowedMentions: SAFE_ALLOWED_MENTIONS,
+          });
+        } catch (err) {
+          if (err instanceof BotPendingOperationError) {
+            const resolved = await resolvePendingOperation<BotTimeOutResponse>({
+              err,
+              discordUserId,
+              actionLabel: "Time Out",
+              ctx,
+            });
+            await btn.editReply({
+              embeds: [
+                resolved.kind === "SUCCEEDED"
+                  ? formatTimeOutEmbed(resolved.data)
+                  : formatPendingOperationEmbed({
+                      actionLabel: "Time Out",
+                      commandId: resolved.commandId,
+                      state: resolved.state,
+                      message: resolved.message,
+                    }),
+              ],
+              allowedMentions: SAFE_ALLOWED_MENTIONS,
+            });
+          } else {
+            throw err;
+          }
+        }
         succeeded = true;
         return;
       }
@@ -390,21 +524,47 @@ export async function handleAttendanceInteraction(
       const normalizedTargetSessionId =
         requestType === "ADD_MISSING_SESSION" ? null : targetSessionId;
       const proposed = parseProposedTimes(attendanceDate, proposedRaw, requestType);
-      const res = await ctx.apiClient.submitCorrection({
-        discordUserId: modal.user.id,
-        idempotencyKey: `discord:${modal.id}`,
-        attendanceDate,
-        requestType,
-        targetSessionId: normalizedTargetSessionId,
-        proposedStartTimestamp: proposed.start,
-        proposedEndTimestamp: proposed.end,
-        reason,
-      });
+      try {
+        const res = await ctx.apiClient.submitCorrection({
+          discordUserId: modal.user.id,
+          idempotencyKey: `discord:${modal.id}`,
+          attendanceDate,
+          requestType,
+          targetSessionId: normalizedTargetSessionId,
+          proposedStartTimestamp: proposed.start,
+          proposedEndTimestamp: proposed.end,
+          reason,
+        });
 
-      await modal.editReply({
-        embeds: [formatCorrectionConfirmationEmbed(res)],
-        allowedMentions: SAFE_ALLOWED_MENTIONS,
-      });
+        await modal.editReply({
+          embeds: [formatCorrectionConfirmationEmbed(res)],
+          allowedMentions: SAFE_ALLOWED_MENTIONS,
+        });
+      } catch (err) {
+        if (err instanceof BotPendingOperationError) {
+          const resolved = await resolvePendingOperation<BotCorrectionResponse>({
+            err,
+            discordUserId: modal.user.id,
+            actionLabel: "Correction Request",
+            ctx,
+          });
+          await modal.editReply({
+            embeds: [
+              resolved.kind === "SUCCEEDED"
+                ? formatCorrectionConfirmationEmbed(resolved.data)
+                : formatPendingOperationEmbed({
+                    actionLabel: "Correction Request",
+                    commandId: resolved.commandId,
+                    state: resolved.state,
+                    message: resolved.message,
+                  }),
+            ],
+            allowedMentions: SAFE_ALLOWED_MENTIONS,
+          });
+        } else {
+          throw err;
+        }
+      }
       succeeded = true;
     }
   } catch (err) {

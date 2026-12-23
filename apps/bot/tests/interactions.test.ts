@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { MessageFlags } from "discord.js";
 import { API_ERROR_CODES } from "@hiraiya/core";
-import { BotApiError, type SharedAttendanceApiClient } from "../src/api/client";
+import {
+  BotApiError,
+  BotPendingOperationError,
+  type SharedAttendanceApiClient,
+} from "../src/api/client";
 import {
   InteractionDebounceGuard,
   handleAttendanceInteraction,
@@ -455,5 +459,124 @@ describe("Discord Attendance Interaction Workflows & Lifecycle (Offline)", () =>
     const retryAfterFailure = mockButton({ id: "c7", user: { id: "D-INT-1" }, customId: ATTENDANCE_PANEL_IDS.TIME_IN });
     await handleAttendanceInteraction(retryAfterFailure, ctx);
     expect(api.timeIn).toHaveBeenCalledTimes(4);
+  });
+
+  it("STEP 3: distinguishes HTTP 202 pending attendance, confirmed persistence after status check, definitive rejection, and AMBIGUOUS reconciliation without faking success", async () => {
+    const api = mockApi();
+    const pendingErr = new BotPendingOperationError({
+      commandId: "CMD-11112222-3333-4444-5555-666677778888",
+      operationState: "QUEUED",
+      statusUrl: "/api/operations/CMD-11112222-3333-4444-5555-666677778888",
+      message: "Accepted for authoritative processing.",
+    });
+
+    // 1. Remains QUEUED after bounded status checks -> honest Pending Confirmation embed (NEVER "Time In Recorded")
+    (api.timeIn as ReturnType<typeof vi.fn>).mockRejectedValueOnce(pendingErr);
+    api.getOperationStatus = vi.fn(async () => ({
+      commandId: pendingErr.commandId,
+      operationType: "TIME_IN",
+      state: "QUEUED" as const,
+      statusCode: 202,
+      resultData: null,
+      errorCode: null,
+      errorMessage: null,
+      updatedAt: "2027-01-18T00:00:05.000Z",
+    }));
+
+    const pendingBtn = mockButton({ id: "p1", customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    await handleAttendanceInteraction(pendingBtn, {
+      guildId: "GUILD-1",
+      attendanceChannelId: "CHAN-1",
+      apiClient: api,
+      pendingPollAttempts: 2,
+      pendingPollIntervalMs: 1,
+      sleep: async () => {},
+    });
+    const pendingEmbed = (pendingBtn.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
+    expect(pendingEmbed.title).toBe("Time In Accepted · Pending Confirmation");
+    expect(pendingEmbed.title).not.toContain("Recorded");
+    expect(JSON.stringify(pendingEmbed.fields)).toContain(pendingErr.commandId);
+    expect(api.getOperationStatus).toHaveBeenCalledTimes(2);
+
+    // 2. Resolves to SUCCEEDED on follow-up status check -> displays confirmed Time In Recorded embed
+    (api.timeIn as ReturnType<typeof vi.fn>).mockRejectedValueOnce(pendingErr);
+    api.getOperationStatus = vi.fn(async () => ({
+      commandId: pendingErr.commandId,
+      operationType: "TIME_IN",
+      state: "SUCCEEDED" as const,
+      statusCode: 201,
+      resultData: {
+        session: {
+          sessionId: "SES-CONFIRMED-1",
+          internId: "INT-001",
+          attendanceDate: "2027-01-18",
+          startTimestamp: "2027-01-18T00:00:00.000Z",
+          endTimestamp: null,
+          durationMinutes: null,
+          status: "ACTIVE",
+          source: "DISCORD",
+        },
+        idempotentReplay: false,
+        requiresSupervisorApproval: false,
+      },
+      errorCode: null,
+      errorMessage: null,
+      updatedAt: "2027-01-18T00:00:06.000Z",
+    }));
+    const confirmedBtn = mockButton({ id: "p2", customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    await handleAttendanceInteraction(confirmedBtn, {
+      guildId: "GUILD-1",
+      attendanceChannelId: "CHAN-1",
+      apiClient: api,
+      pendingPollAttempts: 2,
+      pendingPollIntervalMs: 1,
+      sleep: async () => {},
+    });
+    const confirmedEmbed = (confirmedBtn.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
+    expect(confirmedEmbed.title).toBe("Time In Recorded");
+
+    // 3. AMBIGUOUS outcome -> distinct Reconciliation Pending warning embed
+    const ambigErr = new BotPendingOperationError({
+      commandId: "CMD-aaaa2222-3333-4444-5555-666677778888",
+      operationState: "AMBIGUOUS",
+      statusUrl: "/api/operations/CMD-aaaa2222-3333-4444-5555-666677778888",
+      message: "Outcome uncertain pending reconciliation.",
+    });
+    (api.timeOut as ReturnType<typeof vi.fn>).mockRejectedValueOnce(ambigErr);
+    const ambigBtn = mockButton({ id: "p3", customId: ATTENDANCE_PANEL_IDS.TIME_OUT });
+    await handleAttendanceInteraction(ambigBtn, {
+      guildId: "GUILD-1",
+      attendanceChannelId: "CHAN-1",
+      apiClient: api,
+      pendingPollAttempts: 1,
+      pendingPollIntervalMs: 1,
+      sleep: async () => {},
+    });
+    const ambigEmbed = (ambigBtn.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
+    expect(ambigEmbed.title).toBe("Time Out · Reconciliation Pending");
+
+    // 4. Definitive FAILED outcome on follow-up status check -> renders definitive error embed
+    (api.timeIn as ReturnType<typeof vi.fn>).mockRejectedValueOnce(pendingErr);
+    api.getOperationStatus = vi.fn(async () => ({
+      commandId: pendingErr.commandId,
+      operationType: "TIME_IN",
+      state: "FAILED" as const,
+      statusCode: 409,
+      resultData: null,
+      errorCode: API_ERROR_CODES.DUPLICATE_TIME_IN,
+      errorMessage: "Session already open.",
+      updatedAt: "2027-01-18T00:00:07.000Z",
+    }));
+    const failedBtn = mockButton({ id: "p4", customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    await handleAttendanceInteraction(failedBtn, {
+      guildId: "GUILD-1",
+      attendanceChannelId: "CHAN-1",
+      apiClient: api,
+      pendingPollAttempts: 2,
+      pendingPollIntervalMs: 1,
+      sleep: async () => {},
+    });
+    const failedEmbed = (failedBtn.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
+    expect(failedEmbed.title).toBe("Active Session Already Open");
   });
 });

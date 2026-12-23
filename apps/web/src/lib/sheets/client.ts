@@ -1,6 +1,6 @@
 import { google } from "googleapis";
 import { API_ERROR_CODES } from "@hiraiya/core";
-import { CachedSheetsTransport } from "./cache";
+import { CachedSheetsTransport, type CachedSheetsOptions } from "./cache";
 import type { GoogleSheetsConfig } from "./config";
 import { SheetsDataError, redactSensitiveText } from "./errors";
 
@@ -25,13 +25,36 @@ export interface SheetsTransport {
 interface HttpLikeError {
   code?: number | string;
   status?: number;
-  response?: { status?: number };
+  response?: {
+    status?: number;
+    headers?: Record<string, string | string[] | undefined>;
+  };
   message?: string;
+}
+
+function parseRetryAfterMs(err: unknown): number | null {
+  const e = err as HttpLikeError | undefined;
+  const headers = e?.response?.headers;
+  if (!headers) return null;
+  const raw = headers["retry-after"] ?? headers["Retry-After"];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (!val) return null;
+  const sec = Number(val);
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.round(sec * 1000);
+  }
+  const parsedDate = Date.parse(val);
+  if (Number.isFinite(parsedDate)) {
+    const delta = parsedDate - Date.now();
+    return delta > 0 ? delta : null;
+  }
+  return null;
 }
 
 function classifyGoogleApiError(err: unknown): {
   statusCode: number;
   retryable: boolean;
+  retryAfterMs: number | null;
   code: (typeof API_ERROR_CODES)[keyof typeof API_ERROR_CODES];
   message: string;
 } {
@@ -43,6 +66,7 @@ function classifyGoogleApiError(err: unknown): {
     return {
       statusCode: 429,
       retryable: true,
+      retryAfterMs: parseRetryAfterMs(err),
       code: API_ERROR_CODES.RATE_LIMITED,
       message: `Google Sheets API rate limit exceeded: ${rawMsg}`,
     };
@@ -51,6 +75,7 @@ function classifyGoogleApiError(err: unknown): {
     return {
       statusCode: 503,
       retryable: true,
+      retryAfterMs: null,
       code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
       message: `Temporary Google Sheets API failure: ${rawMsg}`,
     };
@@ -58,6 +83,7 @@ function classifyGoogleApiError(err: unknown): {
   return {
     statusCode: httpStatus >= 400 && httpStatus < 500 ? httpStatus : 500,
     retryable: false,
+    retryAfterMs: null,
     code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
     message: `Google Sheets API request failed: ${rawMsg}`,
   };
@@ -66,6 +92,7 @@ function classifyGoogleApiError(err: unknown): {
 export interface RetryPolicyOptions {
   readonly maxRetries: number;
   readonly baseDelayMs?: number;
+  readonly maxDelayMs?: number;
   readonly timeoutMs: number;
   readonly sleep?: (ms: number) => Promise<void>;
 }
@@ -73,9 +100,58 @@ export interface RetryPolicyOptions {
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Distinct read/write sliding-window quota pacer aligned with Google Sheets API v4
+ * per-user quotas (60 read req/min/user, 60 write req/min/user). Defaults to 54/min
+ * each (10% safety headroom) so simultaneous 20–30 intern bursts stay below hard
+ * HTTP 429 walls without dropping or reordering serial single-writer operations.
+ */
+export class SheetsQuotaPacer {
+  private readonly readTimestamps: number[] = [];
+  private readonly writeTimestamps: number[] = [];
+  private readonly maxReadsPerWindow: number;
+  private readonly maxWritesPerWindow: number;
+  private readonly windowMs: number;
+  private readonly nowMs: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(options?: {
+    maxReadsPerMinute?: number;
+    maxWritesPerMinute?: number;
+    windowMs?: number;
+    nowMs?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+  }) {
+    this.maxReadsPerWindow = options?.maxReadsPerMinute ?? 54;
+    this.maxWritesPerWindow = options?.maxWritesPerMinute ?? 54;
+    this.windowMs = options?.windowMs ?? 60_000;
+    this.nowMs = options?.nowMs ?? (() => Date.now());
+    this.sleep = options?.sleep ?? defaultSleep;
+  }
+
+  public async acquire(kind: "read" | "write"): Promise<void> {
+    const bucket = kind === "read" ? this.readTimestamps : this.writeTimestamps;
+    const limit = kind === "read" ? this.maxReadsPerWindow : this.maxWritesPerWindow;
+
+    while (true) {
+      const now = this.nowMs();
+      const cutoff = now - this.windowMs;
+      while (bucket.length > 0 && bucket[0]! <= cutoff) {
+        bucket.shift();
+      }
+      if (bucket.length < limit) {
+        bucket.push(now);
+        return;
+      }
+      const waitMs = Math.max(50, bucket[0]! + this.windowMs - now + 25);
+      await this.sleep(waitMs);
+    }
+  }
+}
+
+/**
  * Executes an async Sheets call with timeout and bounded exponential backoff
- * on retryable failures (429 rate limits, 5xx errors, network timeouts).
- * Non-retryable 4xx errors fail fast without blind retries.
+ * on retryable failures (429 rate limits with Retry-After support, 5xx errors,
+ * network timeouts). Non-retryable 4xx errors fail fast without blind retries.
  */
 export async function executeWithRetry<T>(
   operationName: string,
@@ -85,6 +161,7 @@ export async function executeWithRetry<T>(
 ): Promise<T> {
   const sleep = options.sleep ?? defaultSleep;
   const baseDelay = options.baseDelayMs ?? 150;
+  const maxDelay = options.maxDelayMs ?? 4_000;
   const attempts = allowRetry ? options.maxRetries + 1 : 1;
 
   let lastError: SheetsDataError | null = null;
@@ -122,7 +199,11 @@ export async function executeWithRetry<T>(
         throw lastError;
       }
 
-      const delayMs = baseDelay * Math.pow(2, attempt);
+      const expDelayMs = Math.min(baseDelay * Math.pow(2, attempt), maxDelay);
+      const delayMs =
+        classified.retryAfterMs !== null
+          ? Math.min(classified.retryAfterMs, maxDelay)
+          : expDelayMs;
       await sleep(delayMs);
     }
   }
@@ -140,13 +221,20 @@ export async function executeWithRetry<T>(
 /**
  * Production Google Sheets API v4 Transport (Service Account, RAW input mode)
  * wrapped with `CachedSheetsTransport` (5s write-invalidated read cache with
- * `Interns` bypass and stale in-flight read generation protection).
+ * `Interns` bypass by default, or single-writer write-invalidated cache +
+ * distinct read/write `SheetsQuotaPacer` when configured for the PC writer).
  * Server-side only; never imported into client components.
  */
 export class GoogleSheetsTransport implements SheetsTransport {
   private readonly cached: CachedSheetsTransport;
 
-  constructor(config: GoogleSheetsConfig) {
+  constructor(
+    config: GoogleSheetsConfig,
+    options?: {
+      readonly cacheOptions?: CachedSheetsOptions;
+      readonly quotaPacer?: SheetsQuotaPacer;
+    },
+  ) {
     const auth = new google.auth.JWT({
       email: config.serviceAccountEmail,
       key: config.privateKey,
@@ -159,12 +247,14 @@ export class GoogleSheetsTransport implements SheetsTransport {
       maxRetries: config.maxRetries,
       timeoutMs: config.timeoutMs,
     };
+    const pacer = options?.quotaPacer;
 
     const rawTransport: SheetsTransport = {
       async getValues(range: string): Promise<string[][]> {
         return executeWithRetry(
           `getValues:${range}`,
           async () => {
+            if (pacer) await pacer.acquire("read");
             const res = await sheets.spreadsheets.values.get({
               spreadsheetId,
               range,
@@ -191,6 +281,7 @@ export class GoogleSheetsTransport implements SheetsTransport {
         await executeWithRetry(
           `appendRow:${range}`,
           async () => {
+            if (pacer) await pacer.acquire("write");
             await sheets.spreadsheets.values.append({
               spreadsheetId,
               range,
@@ -208,6 +299,7 @@ export class GoogleSheetsTransport implements SheetsTransport {
         await executeWithRetry(
           `updateRow:${range}`,
           async () => {
+            if (pacer) await pacer.acquire("write");
             await sheets.spreadsheets.values.update({
               spreadsheetId,
               range,
@@ -225,6 +317,7 @@ export class GoogleSheetsTransport implements SheetsTransport {
         await executeWithRetry(
           "batchUpdateValues",
           async () => {
+            if (pacer) await pacer.acquire("write");
             await sheets.spreadsheets.values.batchUpdate({
               spreadsheetId,
               requestBody: {
@@ -242,6 +335,7 @@ export class GoogleSheetsTransport implements SheetsTransport {
         await executeWithRetry(
           `clearRange:${range}`,
           async () => {
+            if (pacer) await pacer.acquire("write");
             await sheets.spreadsheets.values.clear({
               spreadsheetId,
               range,
@@ -253,7 +347,7 @@ export class GoogleSheetsTransport implements SheetsTransport {
       },
     };
 
-    this.cached = new CachedSheetsTransport(rawTransport);
+    this.cached = new CachedSheetsTransport(rawTransport, options?.cacheOptions);
   }
 
   public getValues(range: string): Promise<string[][]> {

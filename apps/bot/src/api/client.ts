@@ -74,11 +74,58 @@ export interface BotCorrectionInput {
   reason: string;
 }
 
+export type BotOperationState =
+  | "QUEUED"
+  | "EXECUTING"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "EXPIRED"
+  | "AMBIGUOUS";
+
+export interface BotOperationStatusResponse {
+  readonly commandId: string;
+  readonly operationType: string;
+  readonly state: BotOperationState;
+  readonly statusCode: number;
+  readonly resultData: Readonly<Record<string, unknown>> | null;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+  readonly updatedAt: string;
+}
+
+export class BotPendingOperationError extends BotApiError {
+  public readonly commandId: string;
+  public readonly operationState: BotOperationState;
+  public readonly statusUrl: string;
+
+  constructor(params: {
+    commandId: string;
+    operationState: BotOperationState;
+    statusUrl: string;
+    message: string;
+  }) {
+    super({
+      code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+      message: params.message,
+      statusCode: 202,
+      retryable: false,
+    });
+    this.name = "BotPendingOperationError";
+    this.commandId = params.commandId;
+    this.operationState = params.operationState;
+    this.statusUrl = params.statusUrl;
+  }
+}
+
 export interface SharedAttendanceApiClient {
   timeIn(input: { discordUserId: string; idempotencyKey: string }): Promise<BotTimeInResponse>;
   timeOut(input: { discordUserId: string; idempotencyKey: string }): Promise<BotTimeOutResponse>;
   getProgress(discordUserId: string): Promise<BotProgressResponse>;
   submitCorrection(input: BotCorrectionInput): Promise<BotCorrectionResponse>;
+  getOperationStatus?(input: {
+    commandId: string;
+    discordUserId: string;
+  }): Promise<BotOperationStatusResponse | null>;
 }
 
 const ApiEnvelopeSchema = z.discriminatedUnion("ok", [
@@ -304,14 +351,32 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
             envelope.data.ok && envelope.data.data && typeof envelope.data.data === "object"
               ? (envelope.data.data as Record<string, unknown>)
               : null;
-          const cmdId = typeof pendingData?.commandId === "string" ? pendingData.commandId : null;
+          const cmdId = typeof pendingData?.commandId === "string" ? pendingData.commandId : "";
+          const opState =
+            typeof pendingData?.state === "string"
+              ? (pendingData.state as BotOperationState)
+              : "QUEUED";
+          const statusUrl =
+            typeof pendingData?.statusUrl === "string"
+              ? pendingData.statusUrl
+              : cmdId
+                ? `/api/operations/${cmdId}`
+                : "";
           const pendingMsg =
             typeof pendingData?.message === "string"
               ? redactBotSecrets(pendingData.message, this.redactedSecrets)
-              : "Your request was accepted and is still awaiting authoritative Google Sheets confirmation. Do not submit a duplicate request; check My Progress or My DTR to confirm.";
+              : "Your request was accepted and is awaiting authoritative Google Sheets confirmation. Do not submit a duplicate request; check My Progress or My DTR to confirm.";
+          if (cmdId) {
+            throw new BotPendingOperationError({
+              commandId: cmdId,
+              operationState: opState,
+              statusUrl,
+              message: pendingMsg,
+            });
+          }
           throw new BotApiError({
             code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
-            message: cmdId ? `${pendingMsg} (Operation: ${cmdId})` : pendingMsg,
+            message: pendingMsg,
             statusCode: 202,
             retryable: false,
           });
@@ -435,5 +500,26 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
       },
       idempotencyKey: input.idempotencyKey,
     });
+  }
+
+  public async getOperationStatus(input: {
+    commandId: string;
+    discordUserId: string;
+  }): Promise<BotOperationStatusResponse | null> {
+    if (!/^CMD-[a-zA-Z0-9-]{8,64}$/.test(input.commandId)) {
+      return null;
+    }
+    const query = new URLSearchParams({ discordUserId: input.discordUserId }).toString();
+    try {
+      return await this.request<BotOperationStatusResponse>({
+        method: "GET",
+        pathWithQuery: `/api/operations/${encodeURIComponent(input.commandId)}?${query}`,
+      });
+    } catch (err) {
+      if (err instanceof BotApiError && err.statusCode === 404) {
+        return null;
+      }
+      throw err;
+    }
   }
 }

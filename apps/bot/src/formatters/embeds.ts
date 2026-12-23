@@ -3,6 +3,7 @@ import { API_ERROR_CODES, formatMinutesAsDuration, formatMinutesAsHours } from "
 import {
   BotApiError,
   type BotCorrectionResponse,
+  type BotOperationState,
   type BotProgressResponse,
   type BotTimeInResponse,
   type BotTimeOutResponse,
@@ -145,6 +146,34 @@ export function formatProgressEmbed(res: BotProgressResponse): EmbedBuilder {
   }
 
   return embed;
+}
+
+export function formatPendingOperationEmbed(params: {
+  actionLabel: string;
+  commandId: string;
+  state: BotOperationState;
+  message?: string;
+}): EmbedBuilder {
+  const isAmbiguous = params.state === "AMBIGUOUS";
+  return new EmbedBuilder()
+    .setColor(isAmbiguous ? COLORS.WARNING : COLORS.ORANGE)
+    .setTitle(
+      isAmbiguous
+        ? `${params.actionLabel} · Reconciliation Pending`
+        : `${params.actionLabel} Accepted · Pending Confirmation`,
+    )
+    .setDescription(
+      isAmbiguous
+        ? params.message ??
+            "Your request reached the writer, but Google Sheets confirmation is currently uncertain and pending automatic reconciliation. Do **not** submit a duplicate request; check **My Progress** or **My DTR** shortly."
+        : params.message ??
+            "Your request has been accepted and queued for authoritative Google Sheets persistence. It is **not yet confirmed** — please do **not** click again; check **My Progress** or **My DTR** in a moment to confirm.",
+    )
+    .addFields(
+      { name: "Operation ID", value: `\`${params.commandId}\``, inline: true },
+      { name: "Current Status", value: params.state, inline: true },
+    )
+    .setFooter({ text: "HIRAIYA Attendance · Private Status Notice" });
 }
 
 export function formatCorrectionConfirmationEmbed(res: BotCorrectionResponse): EmbedBuilder {

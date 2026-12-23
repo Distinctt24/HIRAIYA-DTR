@@ -804,6 +804,7 @@ describe("Phase 10D.5 — Outbound-Only Single PC Writer & Failure Injection (Of
       payload: { discordUserId: "100000000000000001" },
       signingSecret: CMD_SECRET,
       nowMs: now,
+      ttlMs: 30_000,
     });
     await expect(queue.enqueueCommand(shortAttendanceCmd, now)).rejects.toMatchObject({
       statusCode: 503,

@@ -2,13 +2,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   AttendanceDataService,
-  CachedSheetsTransport,
   GoogleSheetsTransport,
   InProcessWriteLockManager,
+  SheetsAdminAuditRepository,
   SheetsAttendanceRepository,
   SheetsAuditLogRepository,
   SheetsCorrectionRepository,
   SheetsHolidayRepository,
+  SheetsQuotaPacer,
   SheetsUserRepository,
   parseGoogleSheetsConfig,
 } from "@/lib/sheets";
@@ -22,6 +23,10 @@ import {
   computeAdaptivePollDelayMs,
 } from "@/lib/writer/upstash-command-queue";
 import { PcAuthoritativeWriterWorker } from "@/lib/writer/pc-writer-worker";
+import { createPcWriterCommandExecutor } from "@/lib/writer/pc-writer-executor";
+
+export const PC_WRITER_BATCH_SIZE = 20;
+export const PC_WRITER_SINGLE_WRITER_CACHE_TTL_MS = 15_000;
 
 /**
  * Standalone outbound-only PC authoritative writer entrypoint.
@@ -32,6 +37,11 @@ import { PcAuthoritativeWriterWorker } from "@/lib/writer/pc-writer-worker";
  * - Refuses to start unless `WRITER_COORDINATION_MODE=upstash_pc_writer` and
  *   `DISTRIBUTED_WRITES_ENABLED=true` are explicitly configured.
  * - Enforces both an OS-level lock file and an exclusive Redis writer lease.
+ * - Uses single-writer write-invalidated read caching (15s TTL; every write
+ *   immediately invalidates the affected tab including `Interns`) + distinct
+ *   read/write quota pacing (54 req/min each) + immediate backlog draining
+ *   without unnecessary inter-batch sleep so 20–30 intern simultaneous bursts
+ *   process reliably without violating single-writer serialization.
  */
 export async function runPcWriterMain(): Promise<void> {
   const config = parseGoogleSheetsConfig(process.env);
@@ -65,21 +75,37 @@ export async function runPcWriterMain(): Promise<void> {
   const ownerId = `pc-writer-${process.pid}-${Date.now()}`;
   const processLock = new ProcessSingleWriterLock(lockPath, ownerId);
 
-  // Authoritative local single-writer Sheets runtime (write-capable SA lives ONLY on PC)
-  const rawTransport = new GoogleSheetsTransport({
-    ...config,
-    coordinationMode: "single_instance",
-    singleInstanceWriterMode: true,
-    distributedWritesEnabled: true,
-    cacheTtlMs: 0,
-    writeCommandSigningSecret: null,
-    upstashRedis: null,
+  // Authoritative local single-writer Sheets runtime (write-capable SA lives ONLY on PC).
+  // Because this process is the SOLE authoritative writer, write-invalidated tab caching
+  // (including `Interns`, which is invalidated immediately on any ADMIN_* user write)
+  // eliminates redundant per-command Sheets reads during 20–30 intern attendance bursts.
+  const quotaPacer = new SheetsQuotaPacer({
+    maxReadsPerMinute: 54,
+    maxWritesPerMinute: 54,
   });
-  const transport = new CachedSheetsTransport(rawTransport, { ttlMs: 0 });
+  const transport = new GoogleSheetsTransport(
+    {
+      ...config,
+      coordinationMode: "single_instance",
+      singleInstanceWriterMode: true,
+      distributedWritesEnabled: true,
+      cacheTtlMs: PC_WRITER_SINGLE_WRITER_CACHE_TTL_MS,
+      writeCommandSigningSecret: null,
+      upstashRedis: null,
+    },
+    {
+      cacheOptions: {
+        ttlMs: PC_WRITER_SINGLE_WRITER_CACHE_TTL_MS,
+        nonCacheableTabs: [],
+      },
+      quotaPacer,
+    },
+  );
   const users = new SheetsUserRepository(transport);
   const attendance = new SheetsAttendanceRepository(transport);
   const corrections = new SheetsCorrectionRepository(transport);
   const auditLogs = new SheetsAuditLogRepository(transport);
+  const adminAudit = new SheetsAdminAuditRepository(transport);
   const holidays = new SheetsHolidayRepository(transport);
   const locks = new InProcessWriteLockManager();
   const dataService = new AttendanceDataService({
@@ -91,6 +117,14 @@ export async function runPcWriterMain(): Promise<void> {
     locks,
   });
 
+  const executeMutation = createPcWriterCommandExecutor({
+    users,
+    holidays,
+    adminAudit,
+    dataService,
+    locks,
+  });
+
   const worker = new PcAuthoritativeWriterWorker({
     queue,
     journal,
@@ -99,88 +133,7 @@ export async function runPcWriterMain(): Promise<void> {
     namespace: config.upstashRedis.namespace,
     ownerId,
     processLock,
-    executeMutation: async (cmd, actor) => {
-      const nowTimestamp =
-        typeof cmd.payload.requestedAt === "string" && cmd.payload.requestedAt.length > 0
-          ? cmd.payload.requestedAt
-          : cmd.issuedAt;
-      const actorCtx = {
-        userId: actor.internId,
-        fullName: actor.fullName,
-        role: actor.role,
-      };
-      switch (cmd.operationType) {
-        case "TIME_IN": {
-          const data = await dataService.recordTimeIn({
-            internId: actor.internId,
-            nowTimestamp,
-            idempotencyKey: cmd.idempotencyKey,
-            source: "DISCORD",
-          });
-          return {
-            statusCode: data.idempotentReplay ? 200 : 201,
-            resultData: data as unknown as Record<string, unknown>,
-          };
-        }
-        case "TIME_OUT": {
-          const data = await dataService.recordTimeOut({
-            internId: actor.internId,
-            nowTimestamp,
-            idempotencyKey: cmd.idempotencyKey,
-          });
-          return { statusCode: 200, resultData: data as unknown as Record<string, unknown> };
-        }
-        case "SUBMIT_CORRECTION": {
-          const data = await dataService.submitCorrectionRequest({
-            internId: actor.internId,
-            idempotencyKey: cmd.idempotencyKey,
-            nowTimestamp,
-            attendanceDate: String(cmd.payload.attendanceDate ?? ""),
-            requestType: cmd.payload.requestType as never,
-            targetSessionId: (cmd.payload.targetSessionId as string | null) ?? null,
-            proposedStartTimestamp: (cmd.payload.proposedStartTimestamp as string | null) ?? null,
-            proposedEndTimestamp: (cmd.payload.proposedEndTimestamp as string | null) ?? null,
-            reason: String(cmd.payload.reason ?? ""),
-          });
-          return { statusCode: 201, resultData: data as unknown as Record<string, unknown> };
-        }
-        case "REVIEW_CORRECTION": {
-          const data = await dataService.reviewCorrectionRequest({
-            requestId: String(cmd.payload.requestId ?? ""),
-            actor: actorCtx,
-            decision: cmd.payload.decision as "APPROVED" | "REJECTED",
-            reviewNotes: String(cmd.payload.reviewNotes ?? ""),
-            idempotencyKey: cmd.idempotencyKey,
-            nowTimestamp,
-          });
-          return { statusCode: 200, resultData: data as unknown as Record<string, unknown> };
-        }
-        case "SUPERVISOR_ADD_SESSION":
-        case "SUPERVISOR_EDIT_SESSION": {
-          const data = await dataService.applySupervisorAdjustment({
-            actor: actorCtx,
-            internId: String(cmd.payload.internId ?? ""),
-            actionType: cmd.payload.actionType as never,
-            targetSessionId: (cmd.payload.targetSessionId as string | null) ?? null,
-            patch: {
-              attendanceDate: (cmd.payload.attendanceDate as string | undefined) ?? undefined,
-              startTimestamp: (cmd.payload.startTimestamp as string | undefined) ?? undefined,
-              endTimestamp: (cmd.payload.endTimestamp as string | null | undefined) ?? undefined,
-              remarks: (cmd.payload.remarks as string | undefined) ?? undefined,
-            },
-            reason: String(cmd.payload.reason ?? ""),
-            idempotencyKey: cmd.idempotencyKey,
-            nowTimestamp,
-          });
-          return {
-            statusCode: cmd.operationType === "SUPERVISOR_ADD_SESSION" ? 201 : 200,
-            resultData: data as unknown as Record<string, unknown>,
-          };
-        }
-        default:
-          throw new Error(`Unsupported command operationType: ${cmd.operationType}`);
-      }
-    },
+    executeMutation,
   });
 
   let stopping = false;
@@ -202,7 +155,7 @@ export async function runPcWriterMain(): Promise<void> {
     pollIntervalMs: initialPollMs,
   });
   console.info(
-    `[hiraiya-writer] Active (namespace=${config.upstashRedis.namespace}, owner=${ownerId}, pollIntervalMs=${initialPollMs})`,
+    `[hiraiya-writer] Active (namespace=${config.upstashRedis.namespace}, owner=${ownerId}, pollIntervalMs=${initialPollMs}, batchSize=${PC_WRITER_BATCH_SIZE})`,
   );
 
   let lastCommandAtMs: number | null = null;
@@ -214,10 +167,16 @@ export async function runPcWriterMain(): Promise<void> {
     const processed = await worker.processCycle({
       reclaimPending: shouldReclaim,
       minIdleMs: 30_000,
-      batchSize: 5,
+      batchSize: PC_WRITER_BATCH_SIZE,
     });
     if (shouldReclaim) lastReclaimAtMs = now;
     if (processed.length > 0) lastCommandAtMs = Date.now();
+
+    // Adaptive queue draining: if a full batch was consumed, more commands may still
+    // be queued — drain immediately without injecting an unnecessary inter-batch sleep.
+    if (processed.length >= PC_WRITER_BATCH_SIZE && !stopping) {
+      continue;
+    }
 
     const delayMs = computeAdaptivePollDelayMs({
       nowMs: Date.now(),
