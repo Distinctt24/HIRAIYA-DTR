@@ -3,6 +3,7 @@ import { Client, Events, GatewayIntentBits } from "discord.js";
 import { HttpSharedAttendanceApiClient } from "./api/client";
 import { loadBotEnvFile, parseBotEnv, redactBotSecrets, type BotEnv } from "./config/env";
 import {
+  InteractionDebounceGuard,
   handleAttendanceInteraction,
   type SupportedInteraction,
 } from "./handlers/interactions";
@@ -43,12 +44,15 @@ export function createBotRuntime(env: BotEnv) {
     log("info", `Ready as ${readyClient.user.tag} (guild=${env.DISCORD_GUILD_ID})`);
   });
 
+  const debounceGuard = new InteractionDebounceGuard();
+
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isButton() && !interaction.isModalSubmit()) return;
     await handleAttendanceInteraction(interaction as unknown as SupportedInteraction, {
       guildId: env.DISCORD_GUILD_ID,
       attendanceChannelId: env.DISCORD_ATTENDANCE_CHANNEL_ID,
       apiClient,
+      debounceGuard,
       logError: (m) => log("error", m),
     });
   });

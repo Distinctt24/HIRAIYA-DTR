@@ -1,7 +1,7 @@
 # HIRAIYA — Production Readiness Checklist & Live Verification Plan
 
-**Date:** December 22, 2026 (Phase 10D.4 Complete — Live Verified Read-Only `JOEY` Cloud Integration; Phase 10D.5 Pre-Production Hardening)  
-**Overall Readiness Verdict:** **`BLOCKED — PRODUCTION APPROVAL` (Phase 10D.4 Complete; Pending Production Write-Safety Architecture Approval, Pre-Production Dependency Remediation `M-09`, Deferred Multi-Role Live UAT & Management Approvals `M-01`–`M-12`)**
+**Date:** December 23, 2026 (Phase 10D.6 Conditionally Accepted; Phase 10E Production Preparation Complete — Minimum 20+ Active Interns Capacity Verified Offline; Production Cutover Blocked on Management Approvals `M-01`–`M-12` & Provisioning)  
+**Overall Readiness Verdict:** **`BLOCKED — PRODUCTION APPROVAL` (Primary Outbound-Only PC Writer Architecture Live-Verified on Disposable `HIRAIYA DTR — WRITER TEST`; Staging Restored Read-Only to `HIRAIYA DTR — TEST`; Pending `M-01`–`M-12`, Hosting Eligibility, Deferred Multi-Role Live UAT & Production Provisioning)**
 
 ---
 
@@ -9,8 +9,8 @@
 
 | Gate | Status | Notes |
 |---|---|---|
-| Automated Monorepo Regression (`core`, `web`, `bot`) | **`PASS — VERIFIED OFFLINE`** | `171/171` tests (`42` files), `0` TS/lint errors, `32/32` Next.js routes (incl. owner-scoped `GET /api/operations/[commandId]`), `0` new deps; Node.js `24.x` pinned |
-| Outbound-Only PC Single-Writer Architecture (`Phase 10D.5b`) | **`IMPLEMENTED & VERIFIED OFFLINE — PENDING REVIEW & LIVE TEST`** | `WRITER_COORDINATION_MODE=upstash_pc_writer`: Vercel holds Viewer-only Sheets SA & enqueues HMAC-signed commands (`WRITE_COMMAND_SIGNING_SECRET`); Windows PC writer exclusively holds write-capable SA, OS lock + Redis lease, atomic local recovery journal, live RBAC revalidation, and `AMBIGUOUS` scope quarantine. **All write mutations depend on PC uptime; Vercel reads/OAuth2/DTR stay 24/7 independent.** |
+| Automated Monorepo Regression (`core`, `web`, `bot`) | **`PASS — VERIFIED OFFLINE`** | `174/174` tests (`42` files), `0` TS/lint errors, `32/32` Next.js routes, `10/10` mutation handlers, `22`-intern concurrent burst & `JOEY` 3s double-click debounce verified; Node.js `24.x` pinned |
+| Outbound-Only PC Single-Writer (`Phase 10D.6`) | **`CONDITIONALLY ACCEPTED — PRIMARY LIVE FLOW VERIFIED`** | Live-verified `JOEY` → Vercel → Upstash → PC Writer → `HIRAIYA DTR — WRITER TEST` (`Time In`, duplicate rejection, `Time Out`, `My DTR` sync, `POST /api/bot/corrections` + replay, `403` unregistered, pre-writer `503`); staging restored read-only to `HIRAIYA DTR — TEST` (`0` mutations). Live admin audit write, live owner status lookup, live post-shutdown `503`, and live stale-lock drill remain offline-verified / deferred. |
 | Residual Dependency Security (`M-09`) | **`PARTIALLY REMEDIATED — 2 TRANSITIVE POSTCSS ADVISORIES REMAIN`** | Upgraded `googleapis` (`^148.0.0 → ^191.0.0`) and `vitest` (`^3.1.1 → ^5.1.2`) + `apps/web/vitest.config.ts` (`oxc` JSX), eliminating `7/9` advisories (`0` critical, `0` dev, `0` `googleapis`/`uuid`, `Deprecated uuid@9.0.1` cleared). Remaining `2` advisories (`1` High, `1` Moderate) are solely nested `postcss@8.4.31` inside `next@15.5.31` (Next.js 16 migration deferred under `M-09`; application is **not** vulnerability-free). |
 | Cloud Staging Deployment & Intern Portal UAT (`Phase 10D.3`) | **`COMPLETE — LIVE VERIFIED (INTERN PORTAL & READ-ONLY STAGING)`** | `hiraiya-dtr-staging` (`https://hiraiya-dtr-staging.vercel.app`, Node.js `24.x`, Next.js `15.5.31`, Vercel Auth `All Deployments`, Upstash Redis `staging`, Viewer-only Sheets SA, `DISTRIBUTED_WRITES_ENABLED=false`); 15/15 Intern Portal UAT checks passed live |
 | Controlled Read-Only `JOEY` Cloud Integration (`Phase 10D.4`) | **`COMPLETE — LIVE VERIFIED`** | `JOEY#4626` Gateway, protected Vercel HTTPS API (`x-vercel-protection-bypass` + `redirect: "manual"` + HMAC `v1`), `My Progress`, `My DTR` panel link (`1583503417400365260`), clean shutdown, independent Vercel uptime, and `0`-mutation Sheets reconciliation verified live *(replay rejection remains offline-verified)* |

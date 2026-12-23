@@ -1,4 +1,4 @@
-import { MessageFlags, type EmbedBuilder } from "discord.js";
+import { EmbedBuilder, MessageFlags } from "discord.js";
 import { API_ERROR_CODES, isValidIsoDate, type CorrectionRequestType } from "@hiraiya/core";
 import { BotApiError, type SharedAttendanceApiClient } from "../api/client";
 import {
@@ -72,10 +72,62 @@ export interface BotModalSubmitInteraction {
 
 export type SupportedInteraction = BotButtonInteraction | BotModalSubmitInteraction;
 
+export const DEFAULT_INTERACTION_DEBOUNCE_MS = 3_000;
+
+/**
+ * Per-user, per-action in-flight lock and short duplicate-click debounce guard.
+ *
+ * Prevents accidental mouse double-clicks from dispatching redundant API calls
+ * while NEVER blocking distinct users, distinct actions, or legitimate retries
+ * after a failure. Complements — never replaces — server-side idempotency and RBAC.
+ */
+export class InteractionDebounceGuard {
+  private readonly inFlight = new Set<string>();
+  private readonly lastSucceededAt = new Map<string, number>();
+  private readonly debounceWindowMs: number;
+  private readonly nowMs: () => number;
+
+  constructor(options?: { debounceWindowMs?: number; nowMs?: () => number }) {
+    this.debounceWindowMs = options?.debounceWindowMs ?? DEFAULT_INTERACTION_DEBOUNCE_MS;
+    this.nowMs = options?.nowMs ?? (() => Date.now());
+  }
+
+  private key(userId: string, actionId: string): string {
+    return `${userId}:${actionId}`;
+  }
+
+  public tryAcquire(
+    userId: string,
+    actionId: string,
+  ): { allowed: true } | { allowed: false; reason: "in_flight" | "debounced" } {
+    const k = this.key(userId, actionId);
+    if (this.inFlight.has(k)) {
+      return { allowed: false, reason: "in_flight" };
+    }
+    const prev = this.lastSucceededAt.get(k);
+    if (prev !== undefined && this.nowMs() - prev < this.debounceWindowMs) {
+      return { allowed: false, reason: "debounced" };
+    }
+    this.inFlight.add(k);
+    return { allowed: true };
+  }
+
+  public release(userId: string, actionId: string, succeeded: boolean): void {
+    const k = this.key(userId, actionId);
+    this.inFlight.delete(k);
+    if (succeeded) {
+      this.lastSucceededAt.set(k, this.nowMs());
+    } else {
+      this.lastSucceededAt.delete(k);
+    }
+  }
+}
+
 export interface InteractionHandlerContext {
   readonly guildId: string;
   readonly attendanceChannelId: string;
   readonly apiClient: SharedAttendanceApiClient;
+  readonly debounceGuard?: InteractionDebounceGuard;
   readonly logError?: (message: string) => void;
 }
 
@@ -167,6 +219,29 @@ async function sendPrivateError(
  *   with `discord:${interaction.id}`, and edits the private confirmation.
  * - Prevents double acknowledgment and isolates unexpected exceptions.
  */
+async function sendPrivateDebounceNotice(
+  interaction: SupportedInteraction,
+  reason: "in_flight" | "debounced",
+): Promise<void> {
+  const embed = new EmbedBuilder()
+    .setColor(0xf47721)
+    .setTitle(reason === "in_flight" ? "Request Already In Progress" : "Duplicate Click Ignored")
+    .setDescription(
+      reason === "in_flight"
+        ? "Your previous request is still being processed. Please wait a moment for the confirmation reply."
+        : "Your previous click was just processed. Please wait 3 seconds before clicking again.",
+    )
+    .setFooter({ text: "HIRAIYA Attendance · Private Notice" });
+
+  if (!interaction.replied && !interaction.deferred) {
+    await interaction.reply({
+      embeds: [embed],
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: SAFE_ALLOWED_MENTIONS,
+    });
+  }
+}
+
 export async function handleAttendanceInteraction(
   interaction: SupportedInteraction,
   ctx: InteractionHandlerContext,
@@ -196,6 +271,22 @@ export async function handleAttendanceInteraction(
     return;
   }
 
+  const guard = ctx.debounceGuard;
+  const userId = interaction.user.id;
+  const actionId = interaction.customId;
+  if (guard) {
+    const attempt = guard.tryAcquire(userId, actionId);
+    if (!attempt.allowed) {
+      try {
+        await sendPrivateDebounceNotice(interaction, attempt.reason);
+      } catch {
+        // Ignore expired Discord token
+      }
+      return;
+    }
+  }
+
+  let succeeded = false;
   try {
     if (interaction.isButton()) {
       const btn = interaction as BotButtonInteraction;
@@ -203,6 +294,7 @@ export async function handleAttendanceInteraction(
       if (btn.customId === ATTENDANCE_PANEL_IDS.REQUEST_CORRECTION) {
         if (!btn.replied && !btn.deferred) {
           await btn.showModal(buildCorrectionRequestModal());
+          succeeded = true;
         }
         return;
       }
@@ -220,6 +312,7 @@ export async function handleAttendanceInteraction(
           embeds: [formatTimeInEmbed(res)],
           allowedMentions: SAFE_ALLOWED_MENTIONS,
         });
+        succeeded = true;
         return;
       }
 
@@ -229,6 +322,7 @@ export async function handleAttendanceInteraction(
           embeds: [formatTimeOutEmbed(res)],
           allowedMentions: SAFE_ALLOWED_MENTIONS,
         });
+        succeeded = true;
         return;
       }
 
@@ -238,6 +332,7 @@ export async function handleAttendanceInteraction(
           embeds: [formatProgressEmbed(res)],
           allowedMentions: SAFE_ALLOWED_MENTIONS,
         });
+        succeeded = true;
         return;
       }
       return;
@@ -310,6 +405,7 @@ export async function handleAttendanceInteraction(
         embeds: [formatCorrectionConfirmationEmbed(res)],
         allowedMentions: SAFE_ALLOWED_MENTIONS,
       });
+      succeeded = true;
     }
   } catch (err) {
     ctx.logError?.(err instanceof Error ? err.message : "Unexpected interaction error");
@@ -318,5 +414,7 @@ export async function handleAttendanceInteraction(
     } catch {
       // Never crash the bot process if Discord interaction token expired
     }
+  } finally {
+    guard?.release(userId, actionId, succeeded);
   }
 }

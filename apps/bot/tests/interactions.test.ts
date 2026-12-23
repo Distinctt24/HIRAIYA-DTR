@@ -3,6 +3,7 @@ import { MessageFlags } from "discord.js";
 import { API_ERROR_CODES } from "@hiraiya/core";
 import { BotApiError, type SharedAttendanceApiClient } from "../src/api/client";
 import {
+  InteractionDebounceGuard,
   handleAttendanceInteraction,
   type BotButtonInteraction,
   type BotModalSubmitInteraction,
@@ -382,5 +383,77 @@ describe("Discord Attendance Interaction Workflows & Lifecycle (Offline)", () =>
         allowedMentions: { parse: [], repliedUser: false },
       }),
     );
+  });
+
+  it("prevents accidental double-clicks via per-user/per-action in-flight lock and 3-second debounce without blocking distinct users, distinct actions, or post-failure retries", async () => {
+    let now = 1_800_000_000_000;
+    const debounceGuard = new InteractionDebounceGuard({
+      debounceWindowMs: 3_000,
+      nowMs: () => now,
+    });
+    const api = mockApi();
+    const ctx = {
+      guildId: "GUILD-1",
+      attendanceChannelId: "CHAN-1",
+      apiClient: api,
+      debounceGuard,
+    };
+
+    // 1. In-flight concurrent double-click from same user on same action -> 2nd click gets friendly in-progress notice
+    let resolveFirst!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveFirst = r;
+    });
+    const origTimeIn = api.timeIn as ReturnType<typeof vi.fn>;
+    const defaultResult = await api.timeIn({ discordUserId: "D-INT-1", idempotencyKey: "seed" });
+    origTimeIn.mockClear();
+    origTimeIn.mockImplementationOnce(async () => {
+      await gate;
+      return defaultResult;
+    });
+
+    const firstClick = mockButton({ id: "c1", user: { id: "D-INT-1" }, customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    const secondClickInFlight = mockButton({ id: "c2", user: { id: "D-INT-1" }, customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    const otherUserClick = mockButton({ id: "c3", user: { id: "D-INT-2" }, customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    const distinctActionClick = mockButton({ id: "c4", user: { id: "D-INT-1" }, customId: ATTENDANCE_PANEL_IDS.MY_PROGRESS });
+
+    const p1 = handleAttendanceInteraction(firstClick, ctx);
+    await handleAttendanceInteraction(secondClickInFlight, ctx);
+    await handleAttendanceInteraction(otherUserClick, ctx);
+    await handleAttendanceInteraction(distinctActionClick, ctx);
+
+    // 2nd click for same user+action got friendly in-flight notice without calling API
+    expect(secondClickInFlight.reply).toHaveBeenCalledTimes(1);
+    const inFlightEmbed = (secondClickInFlight.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
+    expect(inFlightEmbed.title).toBe("Request Already In Progress");
+
+    // Distinct user (D-INT-2) and distinct action (MY_PROGRESS) were NOT blocked!
+    expect(api.timeIn).toHaveBeenCalledTimes(2); // D-INT-1 (1st) + D-INT-2
+    expect(api.getProgress).toHaveBeenCalledTimes(1);
+
+    resolveFirst();
+    await p1;
+
+    // 2. Immediate click within 3-second debounce window -> friendly debounce notice, no API call
+    now += 1_500;
+    const debouncedClick = mockButton({ id: "c5", user: { id: "D-INT-1" }, customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    await handleAttendanceInteraction(debouncedClick, ctx);
+    expect(api.timeIn).toHaveBeenCalledTimes(2);
+    const debouncedEmbed = (debouncedClick.reply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
+    expect(debouncedEmbed.title).toBe("Duplicate Click Ignored");
+
+    // 3. After 3-second window -> legitimate click proceeds; on API failure, lock & debounce clear immediately for retry
+    now += 2_000;
+    origTimeIn.mockRejectedValueOnce(
+      new BotApiError({ code: API_ERROR_CODES.STORAGE_UNAVAILABLE, message: "Temp error", statusCode: 503 }),
+    );
+    const failedClick = mockButton({ id: "c6", user: { id: "D-INT-1" }, customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    await handleAttendanceInteraction(failedClick, ctx);
+    expect(api.timeIn).toHaveBeenCalledTimes(3);
+
+    // Immediate retry right after failure (0ms elapsed) MUST be allowed!
+    const retryAfterFailure = mockButton({ id: "c7", user: { id: "D-INT-1" }, customId: ATTENDANCE_PANEL_IDS.TIME_IN });
+    await handleAttendanceInteraction(retryAfterFailure, ctx);
+    expect(api.timeIn).toHaveBeenCalledTimes(4);
   });
 });

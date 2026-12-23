@@ -611,7 +611,7 @@ describe("Phase 10D.5 — Outbound-Only Single PC Writer & Failure Injection (Of
     await worker2.stop();
   });
 
-  it("handles 14 concurrent interns, operation-status ownership/confidentiality, Redis outage, fail-closed budget ceiling, and bounded adaptive polling", async () => {
+  it("handles 20+ concurrent active interns, operation-status ownership/confidentiality, Redis outage, fail-closed budget ceiling, and bounded adaptive polling", async () => {
     let now = Date.UTC(2026, 11, 22, 2, 0, 0); // Tue 10:00 Asia/Manila (work hours)
     const redis = new FakeUpstashStreamsClient(() => now);
     const budget = new UpstashCommandBudgetTracker({ limit: 1000 });
@@ -623,7 +623,7 @@ describe("Phase 10D.5 — Outbound-Only Single PC Writer & Failure Injection (Of
     });
 
     const internProfiles = new Map<string, InternProfile>();
-    for (let i = 1; i <= 14; i++) {
+    for (let i = 1; i <= 22; i++) {
       const id = `INT-${String(i).padStart(3, "0")}`;
       internProfiles.set(
         id,
@@ -668,8 +668,8 @@ describe("Phase 10D.5 — Outbound-Only Single PC Writer & Failure Injection (Of
       }),
     );
 
-    const processed = await worker.processCycle({ batchSize: 20 });
-    expect(processed).toHaveLength(14);
+    const processed = await worker.processCycle({ batchSize: 25 });
+    expect(processed).toHaveLength(22);
     expect(processed.every((r) => r.state === "SUCCEEDED")).toBe(true);
 
     // Operation status ownership & confidentiality: owner sees safe status, foreign intern gets null (404)
