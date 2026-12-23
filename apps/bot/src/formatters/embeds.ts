@@ -1,10 +1,17 @@
 import { EmbedBuilder } from "discord.js";
-import { API_ERROR_CODES, formatMinutesAsDuration, formatMinutesAsHours } from "@hiraiya/core";
+import {
+  API_ERROR_CODES,
+  formatMinutesAsDuration,
+  formatMinutesAsHours,
+  formatSecondsAsHms,
+} from "@hiraiya/core";
 import {
   BotApiError,
   type BotCorrectionResponse,
   type BotOperationState,
   type BotProgressResponse,
+  type BotRegistrationDecisionResponse,
+  type BotShiftEventResponse,
   type BotTimeInResponse,
   type BotTimeOutResponse,
 } from "../api/client";
@@ -132,6 +139,22 @@ export function formatProgressEmbed(res: BotProgressResponse): EmbedBuilder {
     },
   );
 
+  if (res.openShift) {
+    const s = res.openShift;
+    embed.addFields(
+      { name: "Shift State", value: s.state, inline: true },
+      { name: "Remaining Work", value: formatSecondsAsHms(s.remainingWorkSeconds), inline: true },
+      {
+        name: "Break Allowance Left",
+        value:
+          s.excessBreakSeconds > 0
+            ? `00:00:00 (+${formatSecondsAsHms(s.excessBreakSeconds)} over)`
+            : formatSecondsAsHms(s.remainingBreakSeconds),
+        inline: true,
+      },
+    );
+  }
+
   const notices: string[] = [];
   if (isCompleted) {
     notices.push("Congratulations — you have fulfilled your required credited internship hours.");
@@ -146,6 +169,67 @@ export function formatProgressEmbed(res: BotProgressResponse): EmbedBuilder {
   }
 
   return embed;
+}
+
+export function formatShiftEventEmbed(res: BotShiftEventResponse): EmbedBuilder {
+  const s = res.snapshot;
+  const titleMap: Record<string, string> = {
+    BREAK_OUT: "Break Started · Work Timer Paused",
+    BREAK_IN: "Break Ended · Work Timer Resumed",
+    SESSION_PAUSE: "Session Paused · Work Timer Frozen",
+    SESSION_RESUME: "Session Resumed · Working",
+  };
+  const title = titleMap[res.event.eventType] ?? "Shift Updated";
+  const color =
+    s.excessBreakSeconds > 0
+      ? COLORS.WARNING
+      : s.state === "WORKING"
+        ? COLORS.SUCCESS
+        : COLORS.ORANGE;
+
+  const embed = new EmbedBuilder()
+    .setColor(color)
+    .setTitle(title)
+    .addFields(
+      { name: "Current State", value: s.state, inline: true },
+      { name: "Active Work", value: formatSecondsAsHms(s.activeWorkSeconds), inline: true },
+      { name: "Remaining Work", value: formatSecondsAsHms(s.remainingWorkSeconds), inline: true },
+      { name: "Break Consumed", value: formatSecondsAsHms(s.breakSeconds), inline: true },
+      { name: "Break Remaining", value: formatSecondsAsHms(s.remainingBreakSeconds), inline: true },
+      { name: "Paused Total", value: formatSecondsAsHms(s.pausedSeconds), inline: true },
+    )
+    .setFooter({ text: "HIRAIYA Flexible Shift · Authoritative Private Snapshot" });
+
+  const notes: string[] = [];
+  if (s.excessBreakSeconds > 0) {
+    notes.push(`Break overage recorded: **+${formatSecondsAsHms(s.excessBreakSeconds)}** (excluded from work credit).`);
+  }
+  if (s.targetMet) {
+    notes.push("8-hour active work target reached (`08:00:00`). You may click **Time Out** whenever ready.");
+  } else if (s.expectedCompletionTimestamp && s.state === "WORKING") {
+    notes.push(`Estimated shift completion (if uninterrupted): \`${s.expectedCompletionTimestamp}\`.`);
+  }
+  if (notes.length > 0) {
+    embed.setDescription(notes.join("\n"));
+  }
+  return embed;
+}
+
+export function formatRegistrationDecisionEmbed(res: BotRegistrationDecisionResponse): EmbedBuilder {
+  return new EmbedBuilder()
+    .setColor(res.request.status === "APPROVED" ? COLORS.SUCCESS : COLORS.WARNING)
+    .setTitle(`Registration Request ${res.request.status}`)
+    .setDescription(
+      res.request.status === "APPROVED"
+        ? "Decision recorded. Complete the intern's verified profile fields in the Admin portal to activate access."
+        : "Registration request has been denied and audited.",
+    )
+    .addFields(
+      { name: "Request ID", value: `\`${res.request.requestId}\``, inline: true },
+      { name: "Decision", value: res.request.status, inline: true },
+      { name: "Reviewer", value: res.request.reviewedBy ?? "Authorized Reviewer", inline: true },
+    )
+    .setFooter({ text: "HIRAIYA Onboarding · Private Audit Confirmation" });
 }
 
 export function formatPendingOperationEmbed(params: {
@@ -235,6 +319,23 @@ export function formatBotErrorEmbed(err: unknown): EmbedBuilder {
         title = "Invalid Request Details";
         description = err.message;
         color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.INVALID_SHIFT_TRANSITION:
+      case API_ERROR_CODES.SHIFT_ALREADY_OPEN:
+      case API_ERROR_CODES.NO_OPEN_SHIFT:
+        title = "Invalid Shift Action";
+        description = err.message;
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.SELF_APPROVAL_FORBIDDEN:
+        title = "Self-Approval Not Allowed";
+        description = err.message;
+        color = COLORS.DANGER;
+        break;
+      case API_ERROR_CODES.FORBIDDEN:
+        title = "Not Authorized";
+        description = err.message;
+        color = COLORS.DANGER;
         break;
       case API_ERROR_CODES.IDEMPOTENCY_CONFLICT:
         title = "Duplicate Request Conflict";

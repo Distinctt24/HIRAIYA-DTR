@@ -4,12 +4,16 @@ import {
   AttendanceDataService,
   GoogleSheetsTransport,
   InProcessWriteLockManager,
+  RegistrationOnboardingService,
+  ShiftAttendanceService,
   SheetsAdminAuditRepository,
   SheetsAttendanceRepository,
   SheetsAuditLogRepository,
   SheetsCorrectionRepository,
   SheetsHolidayRepository,
   SheetsQuotaPacer,
+  SheetsRegistrationRequestRepository,
+  SheetsShiftEventRepository,
   SheetsUserRepository,
   parseGoogleSheetsConfig,
 } from "@/lib/sheets";
@@ -107,6 +111,8 @@ export async function runPcWriterMain(): Promise<void> {
   const auditLogs = new SheetsAuditLogRepository(transport);
   const adminAudit = new SheetsAdminAuditRepository(transport);
   const holidays = new SheetsHolidayRepository(transport);
+  const shiftEvents = new SheetsShiftEventRepository(transport);
+  const registrations = new SheetsRegistrationRequestRepository(transport);
   const locks = new InProcessWriteLockManager();
   const dataService = new AttendanceDataService({
     users,
@@ -116,13 +122,25 @@ export async function runPcWriterMain(): Promise<void> {
     holidays,
     locks,
   });
-
-  const executeMutation = createPcWriterCommandExecutor({
+  const shiftService = new ShiftAttendanceService({
+    shiftEvents,
     users,
     holidays,
-    adminAudit,
-    dataService,
     locks,
+  });
+  const adminServices = { users, holidays, adminAudit, dataService, locks };
+  const onboardingService = new RegistrationOnboardingService({
+    registrations,
+    users,
+    adminAudit,
+    adminServices,
+    locks,
+  });
+
+  const executeMutation = createPcWriterCommandExecutor({
+    ...adminServices,
+    shiftService,
+    onboardingService,
   });
 
   const worker = new PcAuthoritativeWriterWorker({

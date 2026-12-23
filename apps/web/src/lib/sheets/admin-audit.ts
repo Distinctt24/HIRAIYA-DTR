@@ -42,6 +42,7 @@ export function computeUserRevision(user: InternProfile): string {
     team: user.team,
     role: user.role,
     canEditAttendance: user.canEditAttendance,
+    permissions: [...(user.permissions ?? [])].sort(),
     supervisorId: user.supervisorId ?? "",
     supervisorName: user.supervisorName,
     requiredMinutes: user.requiredMinutes,
@@ -94,6 +95,7 @@ export function buildPrivacySafeUserSnapshot(
     team: user.team,
     role: user.role,
     canEditAttendance: user.canEditAttendance,
+    permissions: [...(user.permissions ?? [])].sort(),
     supervisorId: user.supervisorId ?? null,
     supervisorName: user.supervisorName,
     requiredMinutes: user.requiredMinutes,
@@ -108,7 +110,11 @@ export function classifyUserAdminAction(
 ): AdminAuditAction {
   if (!before) return "USER_CREATE";
   if (before.role !== after.role) return "ROLE_CHANGE";
-  if (before.canEditAttendance !== after.canEditAttendance) return "PERMISSION_CHANGE";
+  const prevPerms = [...(before.permissions ?? [])].sort().join(",");
+  const nextPerms = [...(after.permissions ?? [])].sort().join(",");
+  if (before.canEditAttendance !== after.canEditAttendance || prevPerms !== nextPerms) {
+    return "PERMISSION_CHANGE";
+  }
   if (before.status !== after.status) return "STATUS_CHANGE";
   if ((before.supervisorId ?? "") !== (after.supervisorId ?? "")) return "SUPERVISOR_REASSIGN";
   if (before.requiredMinutes !== after.requiredMinutes) return "REQUIRED_MINUTES_CHANGE";

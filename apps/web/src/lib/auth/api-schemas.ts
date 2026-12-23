@@ -96,6 +96,7 @@ export const AdminUpsertUserSchema = z
     team: z.string().trim().min(1).max(80),
     role: UserRoleSchema,
     canEditAttendance: z.boolean().default(false),
+    permissions: z.array(z.enum(["ONBOARDING_REVIEW"])).max(4).optional(),
     supervisorId: StrictIdSchema.optional(),
     supervisorName: z.string().trim().max(120).default(""),
     requiredMinutes: z.number().int().min(60).max(100000).default(29160),
@@ -123,6 +124,39 @@ export const AdminSaveHolidaysSchema = z
       )
       .max(100),
     expectedCalendarVersion: z.string().min(8).max(128).optional(),
+    idempotencyKey: z.string().min(4).max(128).optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export const BotShiftEventSchema = z
+  .object({
+    discordUserId: z.string().trim().min(1).max(64),
+    eventType: z.enum(["BREAK_OUT", "BREAK_IN", "SESSION_PAUSE", "SESSION_RESUME"]),
+    notes: z.string().trim().max(300).optional(),
+  })
+  .strict();
+
+export const RegistrationDecisionSchema = z
+  .object({
+    decision: z.enum(["APPROVED", "DENIED"]),
+    reviewerDiscordUserId: z.string().trim().min(1).max(64).optional(),
+    reviewNotes: z.string().trim().max(500).optional(),
+    idempotencyKey: z.string().min(4).max(128).optional(),
+  })
+  .strict();
+
+export const ActivateApprovedInternSchema = z
+  .object({
+    internId: StrictIdSchema,
+    fullName: z.string().trim().min(2).max(120),
+    email: z.string().email().max(160).optional(),
+    school: z.string().trim().min(2).max(160),
+    course: z.string().trim().min(2).max(160),
+    team: z.string().trim().min(1).max(80),
+    supervisorId: StrictIdSchema,
+    requiredMinutes: z.number().int().min(60).max(100000).default(29160),
+    startDate: StrictDateSchema,
     idempotencyKey: z.string().min(4).max(128).optional(),
     reason: z.string().trim().max(500).optional(),
   })

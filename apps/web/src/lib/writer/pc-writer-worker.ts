@@ -67,6 +67,10 @@ export interface PcWriterDependencies {
 const REQUIRED_ROLE_BY_OP: Record<WriteCommandOperationType, readonly InternProfile["role"][]> = {
   TIME_IN: ["INTERN"],
   TIME_OUT: ["INTERN"],
+  SHIFT_BREAK_OUT: ["INTERN"],
+  SHIFT_BREAK_IN: ["INTERN"],
+  SHIFT_PAUSE: ["INTERN"],
+  SHIFT_RESUME: ["INTERN"],
   SUBMIT_CORRECTION: ["INTERN"],
   REVIEW_CORRECTION: ["SUPERVISOR"],
   SUPERVISOR_ADD_SESSION: ["SUPERVISOR"],
@@ -74,6 +78,10 @@ const REQUIRED_ROLE_BY_OP: Record<WriteCommandOperationType, readonly InternProf
   ADMIN_CREATE_USER: ["ADMIN"],
   ADMIN_UPDATE_USER: ["ADMIN"],
   ADMIN_UPDATE_HOLIDAYS: ["ADMIN"],
+  CREATE_REGISTRATION_REQUEST: ["INTERN", "SUPERVISOR", "ADMIN"],
+  REVIEW_REGISTRATION_REQUEST: ["INTERN", "SUPERVISOR", "ADMIN"],
+  MARK_REGISTRATION_NOTIFIED: ["INTERN", "SUPERVISOR", "ADMIN"],
+  ACTIVATE_APPROVED_INTERN: ["ADMIN"],
 };
 
 function isDefiniteDomainError(err: unknown): err is SheetsDataError {
@@ -441,7 +449,27 @@ export class PcAuthoritativeWriterWorker {
     }
 
     // 5. Authoritative live RBAC revalidation at execution time (NEVER trust queued role claims)
-    const actor = await this.deps.users.findById(cmd.actorUserId);
+    const isSystemRegistrationOp =
+      cmd.operationType === "CREATE_REGISTRATION_REQUEST" ||
+      cmd.operationType === "MARK_REGISTRATION_NOTIFIED";
+    const actor = isSystemRegistrationOp
+      ? ({
+          internId: cmd.actorUserId,
+          discordUserId: cmd.actorDiscordUserId ?? "",
+          fullName: "System Onboarding",
+          school: "",
+          course: "",
+          team: "",
+          role: "ADMIN" as const,
+          canEditAttendance: false,
+          supervisorName: "",
+          requiredMinutes: 0,
+          startDate: "2026-12-14",
+          status: "ACTIVE" as const,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        } satisfies InternProfile)
+      : await this.deps.users.findById(cmd.actorUserId);
     const allowedRoles = REQUIRED_ROLE_BY_OP[cmd.operationType];
     if (!actor || actor.status !== "ACTIVE" || !allowedRoles.includes(actor.role)) {
       const forbidden: JournalOperationRecord = {

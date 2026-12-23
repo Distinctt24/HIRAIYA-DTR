@@ -5,6 +5,8 @@ import {
   BotPendingOperationError,
   type BotCorrectionResponse,
   type BotOperationState,
+  type BotRegistrationDecisionResponse,
+  type BotShiftEventResponse,
   type BotTimeInResponse,
   type BotTimeOutResponse,
   type SharedAttendanceApiClient,
@@ -14,10 +16,13 @@ import {
   formatCorrectionConfirmationEmbed,
   formatPendingOperationEmbed,
   formatProgressEmbed,
+  formatRegistrationDecisionEmbed,
+  formatShiftEventEmbed,
   formatTimeInEmbed,
   formatTimeOutEmbed,
 } from "../formatters/embeds";
 import {
+  APPROVAL_BUTTON_PREFIX,
   ATTENDANCE_PANEL_IDS,
   CORRECTION_MODAL_IDS,
   SAFE_ALLOWED_MENTIONS,
@@ -135,6 +140,7 @@ export class InteractionDebounceGuard {
 export interface InteractionHandlerContext {
   readonly guildId: string;
   readonly attendanceChannelId: string;
+  readonly approvalChannelId?: string;
   readonly apiClient: SharedAttendanceApiClient;
   readonly debounceGuard?: InteractionDebounceGuard;
   readonly pendingPollAttempts?: number;
@@ -328,6 +334,61 @@ export async function handleAttendanceInteraction(
   interaction: SupportedInteraction,
   ctx: InteractionHandlerContext,
 ): Promise<void> {
+  // Handle restricted #intern-approval-requests Approve/Deny buttons
+  const isApproveBtn = interaction.customId.startsWith(APPROVAL_BUTTON_PREFIX.APPROVE);
+  const isDenyBtn = interaction.customId.startsWith(APPROVAL_BUTTON_PREFIX.DENY);
+  if (isApproveBtn || isDenyBtn) {
+    if (
+      !ctx.approvalChannelId ||
+      interaction.guildId !== ctx.guildId ||
+      interaction.channelId !== ctx.approvalChannelId
+    ) {
+      await sendPrivateError(
+        interaction,
+        new BotApiError({
+          code: API_ERROR_CODES.FORBIDDEN,
+          message: "Registration review actions are only permitted in the configured #intern-approval-requests channel.",
+          statusCode: 403,
+        }),
+      );
+      return;
+    }
+    const requestId = interaction.customId.slice(
+      isApproveBtn ? APPROVAL_BUTTON_PREFIX.APPROVE.length : APPROVAL_BUTTON_PREFIX.DENY.length,
+    );
+    const decision = isApproveBtn ? "APPROVED" : "DENIED";
+    try {
+      if (!interaction.replied && !interaction.deferred) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      }
+      if (!ctx.apiClient.submitRegistrationDecision) {
+        throw new BotApiError({
+          code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+          message: "Registration review API client is not configured.",
+          statusCode: 503,
+        });
+      }
+      const res: BotRegistrationDecisionResponse = await ctx.apiClient.submitRegistrationDecision({
+        requestId,
+        reviewerDiscordUserId: interaction.user.id,
+        decision,
+        idempotencyKey: `discord:${interaction.id}`,
+      });
+      await interaction.editReply({
+        embeds: [formatRegistrationDecisionEmbed(res)],
+        allowedMentions: SAFE_ALLOWED_MENTIONS,
+      });
+    } catch (err) {
+      ctx.logError?.(err instanceof Error ? err.message : "Registration decision error");
+      try {
+        await sendPrivateError(interaction, err);
+      } catch {
+        // Ignore expired token
+      }
+    }
+    return;
+  }
+
   // Ignore unrelated components cleanly
   const knownIds: readonly string[] = [
     ...Object.values(ATTENDANCE_PANEL_IDS),
@@ -466,6 +527,62 @@ export async function handleAttendanceInteraction(
           embeds: [formatProgressEmbed(res)],
           allowedMentions: SAFE_ALLOWED_MENTIONS,
         });
+        succeeded = true;
+        return;
+      }
+
+      const shiftEventMap: Partial<
+        Record<string, { eventType: "BREAK_OUT" | "BREAK_IN" | "SESSION_PAUSE" | "SESSION_RESUME"; label: string }>
+      > = {
+        [ATTENDANCE_PANEL_IDS.BREAK_OUT]: { eventType: "BREAK_OUT", label: "Break-Out" },
+        [ATTENDANCE_PANEL_IDS.BREAK_IN]: { eventType: "BREAK_IN", label: "Break-In" },
+        [ATTENDANCE_PANEL_IDS.SESSION_PAUSE]: { eventType: "SESSION_PAUSE", label: "Session Pause" },
+        [ATTENDANCE_PANEL_IDS.SESSION_RESUME]: { eventType: "SESSION_RESUME", label: "Session Resume" },
+      };
+      const shiftAction = shiftEventMap[btn.customId];
+      if (shiftAction) {
+        if (!ctx.apiClient.recordShiftEvent) {
+          throw new BotApiError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Flexible shift actions are not configured on this bot client.",
+            statusCode: 503,
+          });
+        }
+        try {
+          const res = await ctx.apiClient.recordShiftEvent({
+            discordUserId,
+            eventType: shiftAction.eventType,
+            idempotencyKey,
+          });
+          await btn.editReply({
+            embeds: [formatShiftEventEmbed(res)],
+            allowedMentions: SAFE_ALLOWED_MENTIONS,
+          });
+        } catch (err) {
+          if (err instanceof BotPendingOperationError) {
+            const resolved = await resolvePendingOperation<BotShiftEventResponse>({
+              err,
+              discordUserId,
+              actionLabel: shiftAction.label,
+              ctx,
+            });
+            await btn.editReply({
+              embeds: [
+                resolved.kind === "SUCCEEDED"
+                  ? formatShiftEventEmbed(resolved.data)
+                  : formatPendingOperationEmbed({
+                      actionLabel: shiftAction.label,
+                      commandId: resolved.commandId,
+                      state: resolved.state,
+                      message: resolved.message,
+                    }),
+              ],
+              allowedMentions: SAFE_ALLOWED_MENTIONS,
+            });
+          } else {
+            throw err;
+          }
+        }
         succeeded = true;
         return;
       }

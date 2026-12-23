@@ -49,11 +49,24 @@ export async function GET(request: Request) {
       runtime.attendance.getProgress(intern.internId),
     ]);
 
+    let openShift = null;
+    if (runtime.shiftService) {
+      try {
+        openShift = await runtime.shiftService.getOpenShiftSnapshot(
+          intern.internId,
+          runtime.nowIso(),
+        );
+      } catch {
+        // Legacy 8-tab sheets without Shift Events tab remain unaffected
+      }
+    }
+
     return jsonSuccess({
       internId: intern.internId,
       fullName: intern.fullName,
       activeSession,
       progress,
+      ...(openShift ? { openShift } : {}),
     });
   } catch (err) {
     return jsonError(err);

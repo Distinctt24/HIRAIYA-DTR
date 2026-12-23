@@ -29,6 +29,10 @@ export const BotEnvSchema = z.object({
   DISCORD_BOT_TOKEN: z.string().min(1, "DISCORD_BOT_TOKEN is required"),
   DISCORD_GUILD_ID: z.string().min(1, "DISCORD_GUILD_ID is required"),
   DISCORD_ATTENDANCE_CHANNEL_ID: z.string().min(1, "DISCORD_ATTENDANCE_CHANNEL_ID is required"),
+  DISCORD_APPROVAL_CHANNEL_ID: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().min(1).optional(),
+  ),
   BOT_SHARED_API_BASE_URL: z.string().url("BOT_SHARED_API_BASE_URL must be a valid URL"),
   BOT_API_SHARED_SECRET: z.string().min(32, "BOT_API_SHARED_SECRET must be at least 32 chars"),
   VERCEL_AUTOMATION_BYPASS_SECRET: OptionalBypassSecretSchema,

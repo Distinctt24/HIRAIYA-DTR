@@ -131,11 +131,12 @@ export interface AdaptivePollOptions {
 }
 
 /**
- * Computes bounded adaptive poll intervals for REST-based XREADGROUP without
- * assuming unsupported HTTP `BLOCK` long-polling:
+ * Computes bounded adaptive poll intervals for REST-based XREADGROUP supporting
+ * 24/7 flexible remote shifts (including overnight shifts starting at any hour):
  * - Active burst (within 60s of last command): 2s
  * - Work hours (Mon–Fri 07:00–20:00 Asia/Manila): 10s
- * - Off-hours / weekends: 60s
+ * - Off-hours / overnight / weekends: 30s (safely within the 90s bounded
+ *   attendance command TTL so legitimate overnight shifts are never rejected!)
  * - Budget backoff (>75% monthly budget): 120s
  */
 export function computeAdaptivePollDelayMs(options: AdaptivePollOptions = {}): number {
@@ -158,7 +159,7 @@ export function computeAdaptivePollDelayMs(options: AdaptivePollOptions = {}): n
   const isWorkday = dayOfWeek >= 1 && dayOfWeek <= 5;
   const isWorkHour = hour >= 7 && hour < 20;
 
-  return isWorkday && isWorkHour ? 10_000 : 60_000;
+  return isWorkday && isWorkHour ? 10_000 : 30_000;
 }
 
 export interface WriterLeaseState {

@@ -8,4 +8,5 @@ export * from "./client";
 export * from "./repositories";
 export * from "./admin-audit";
 export * from "./admin-mutations";
+export * from "./shift-and-onboarding-repos";
 export * from "./orchestrator";

@@ -32,6 +32,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { LiveShiftTimerCard } from "@/components/shift/LiveShiftTimerCard";
+import { getAppRuntime } from "@/lib/auth";
 import { getOptionalAuthenticatedUser, requirePageAccess } from "@/lib/auth/page-guard";
 import {
   formatCorrectionTypeLabel,
@@ -79,6 +81,17 @@ export default async function InternDashboardPage() {
   const creditedFmt = formatHoursAndMinutes(metrics.creditedMinutes);
   const remainingFmt = formatHoursAndMinutes(metrics.remainingMinutes);
 
+  const serverNowIso = new Date().toISOString();
+  let openShift = null;
+  try {
+    const runtime = getAppRuntime();
+    if (runtime.shiftService) {
+      openShift = await runtime.shiftService.getOpenShiftSnapshot(actor.internId, serverNowIso);
+    }
+  } catch {
+    // Gracefully omit flexible shift card on legacy 8-tab sheets without Shift Events tab
+  }
+
   return (
     <div className="space-y-6">
       {/* 1. Page Heading & Personal Greeting */}
@@ -103,6 +116,10 @@ export default async function InternDashboardPage() {
           </>
         }
       />
+
+      {openShift && (
+        <LiveShiftTimerCard snapshot={openShift} serverGeneratedAtIso={serverNowIso} />
+      )}
 
       {/* 2. Current Attendance Status & Discord JOEY Guidance */}
       <section aria-labelledby="attendance-status-heading">

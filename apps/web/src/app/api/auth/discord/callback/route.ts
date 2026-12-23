@@ -151,7 +151,42 @@ export async function GET(request: Request) {
     });
 
     if (eligibility.status === "ELIGIBLE_PENDING_REGISTRATION") {
-      // Eligible unregistered intern: do NOT issue a privileged session or auto-create a profile.
+      // Eligible unregistered intern: create/retrieve deduplicated PENDING registration
+      // request through the authoritative writer (never auto-activating an incomplete profile
+      // and never issuing a privileged session).
+      const matchedRoleIds = (discordUser.guildRoleIds ?? []).filter((r: string) =>
+        runtime.authConfig.discordInternRoleIds.includes(r),
+      );
+      try {
+        if (runtime.mutationDispatcher) {
+          await runtime.mutationDispatcher.dispatchAndAwait({
+            idempotencyKey: `reg-pending:${discordUser.id}`,
+            operationType: "CREATE_REGISTRATION_REQUEST",
+            targetScope: `registration:discord:${discordUser.id}`,
+            actorUserId: "SYSTEM-ONBOARDING",
+            actorDiscordUserId: discordUser.id,
+            payload: {
+              discordUserId: discordUser.id,
+              discordUsername: discordUser.username,
+              guildNickname: discordUser.guildNickname ?? discordUser.globalName ?? discordUser.username,
+              guildId: runtime.authConfig.discordGuildId ?? "",
+              matchedRoleIds,
+            },
+          });
+        } else if (runtime.onboardingService) {
+          await runtime.onboardingService.createOrRetrievePendingRequest({
+            discordUserId: discordUser.id,
+            discordUsername: discordUser.username,
+            guildNickname: discordUser.guildNickname ?? discordUser.globalName ?? discordUser.username,
+            guildId: runtime.authConfig.discordGuildId ?? "",
+            matchedRoleIds,
+          });
+        }
+      } catch {
+        // Non-fatal: still display the branded Pending Registration page if writer is offline
+        // or the target spreadsheet is still on legacy 8-tab schema.
+      }
+
       const pending = NextResponse.redirect(
         `${runtime.authConfig.appBaseUrl}/pending-registration`,
         { status: 302 },

@@ -7,7 +7,10 @@ import {
   handleAttendanceInteraction,
   type SupportedInteraction,
 } from "./handlers/interactions";
-import { SAFE_ALLOWED_MENTIONS } from "./panel/attendance-panel";
+import {
+  SAFE_ALLOWED_MENTIONS,
+  buildRegistrationApprovalPayload,
+} from "./panel/attendance-panel";
 
 /**
  * Creates a configured Discord.js v14 bot runtime without logging in immediately.
@@ -51,11 +54,41 @@ export function createBotRuntime(env: BotEnv) {
     await handleAttendanceInteraction(interaction as unknown as SupportedInteraction, {
       guildId: env.DISCORD_GUILD_ID,
       attendanceChannelId: env.DISCORD_ATTENDANCE_CHANNEL_ID,
+      approvalChannelId: env.DISCORD_APPROVAL_CHANNEL_ID,
       apiClient,
       debounceGuard,
       logError: (m) => log("error", m),
     });
   });
+
+  // Durable #intern-approval-requests notification poller (survives JOEY downtime)
+  let approvalTimer: ReturnType<typeof setInterval> | null = null;
+  const pollQueuedRegistrations = async () => {
+    if (!env.DISCORD_APPROVAL_CHANNEL_ID || !client.isReady()) return;
+    try {
+      const { queued } = await apiClient.listQueuedRegistrations();
+      if (queued.length === 0) return;
+      const channel = await client.channels.fetch(env.DISCORD_APPROVAL_CHANNEL_ID);
+      if (!channel || !channel.isTextBased() || !("send" in channel)) return;
+      for (const req of queued) {
+        const msg = await channel.send(buildRegistrationApprovalPayload(req));
+        await apiClient.markRegistrationNotified({
+          requestId: req.requestId,
+          discordMessageId: msg.id,
+          discordChannelId: env.DISCORD_APPROVAL_CHANNEL_ID,
+        });
+      }
+    } catch (err) {
+      log("warn", `Approval queue delivery poll skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  if (env.DISCORD_APPROVAL_CHANNEL_ID) {
+    client.once(Events.ClientReady, () => {
+      void pollQueuedRegistrations();
+      approvalTimer = setInterval(() => void pollQueuedRegistrations(), 60_000);
+    });
+  }
 
   client.on(Events.Error, (err) => {
     log("error", `Discord client error: ${err.message}`);
@@ -68,6 +101,7 @@ export function createBotRuntime(env: BotEnv) {
       await client.login(env.DISCORD_BOT_TOKEN);
     },
     async stop() {
+      if (approvalTimer) clearInterval(approvalTimer);
       log("info", "Shutting down Discord bot gracefully...");
       client.destroy();
     },

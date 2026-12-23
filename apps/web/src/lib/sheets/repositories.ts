@@ -125,8 +125,23 @@ async function readIndexedTab<T>(
 // 1. Interns Repository (Tab: Interns)
 // =============================================================================
 
+function serializePermissions(permissions?: readonly string[]): string {
+  if (!permissions || permissions.length === 0) return "";
+  return [...new Set(permissions)].sort().join(",");
+}
+
+function deserializePermissions(raw: string | undefined): ("ONBOARDING_REVIEW")[] | undefined {
+  const cleaned = unescapeSpreadsheetCell(raw).trim();
+  if (!cleaned) return undefined;
+  const parsed = cleaned
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s): s is "ONBOARDING_REVIEW" => s === "ONBOARDING_REVIEW");
+  return parsed.length > 0 ? [...new Set(parsed)] : undefined;
+}
+
 function serializeIntern(p: InternProfile): string[] {
-  return [
+  const base = [
     escapeSpreadsheetCell(p.internId),
     escapeSpreadsheetCell(p.discordUserId),
     escapeSpreadsheetCell(p.fullName),
@@ -144,6 +159,11 @@ function serializeIntern(p: InternProfile): string[] {
     p.createdAt,
     p.updatedAt,
   ];
+  const permStr = serializePermissions(p.permissions);
+  if (permStr) {
+    base.push(escapeSpreadsheetCell(permStr));
+  }
+  return base;
 }
 
 function deserializeIntern(row: readonly string[], rowNumber: number): InternProfile {
@@ -169,6 +189,7 @@ function deserializeIntern(row: readonly string[], rowNumber: number): InternPro
 
   const email = unescapeSpreadsheetCell(row[3]).trim();
   const supervisorId = unescapeSpreadsheetCell(row[9]).trim();
+  const permissions = deserializePermissions(row[16]);
 
   return {
     internId: requireNonEmpty(row[0], "intern_id", tab, rowNumber),
@@ -180,6 +201,7 @@ function deserializeIntern(row: readonly string[], rowNumber: number): InternPro
     team: requireNonEmpty(row[6], "team", tab, rowNumber),
     role: roleParsed.data,
     canEditAttendance: deserializeBoolean(row[8]),
+    ...(permissions ? { permissions } : {}),
     supervisorId: supervisorId || undefined,
     supervisorName: unescapeSpreadsheetCell(row[10]).trim(),
     requiredMinutes: requireValidInt(row[11], "required_minutes", tab, rowNumber),
@@ -194,7 +216,26 @@ export class SheetsUserRepository implements UserRepository {
   constructor(private readonly transport: SheetsTransport) {}
 
   private async readAllIndexed(): Promise<IndexedRecord<InternProfile>[]> {
-    return readIndexedTab(this.transport, SHEET_TABS.INTERNS, deserializeIntern, (p) => p.internId);
+    const rows = await this.transport.getValues(`'${SHEET_TABS.INTERNS}'!A:Q`);
+    validateSheetHeaders(SHEET_TABS.INTERNS, rows[0]);
+    const seenIds = new Set<string>();
+    const results: IndexedRecord<InternProfile>[] = [];
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || isCompletelyEmptyRow(row)) continue;
+      const rowNumber = i + 1;
+      const record = deserializeIntern(row, rowNumber);
+      if (seenIds.has(record.internId)) {
+        throw new SheetsDataError({
+          code: API_ERROR_CODES.DUPLICATE_IDENTIFIER,
+          message: `Duplicate identifier "${record.internId}" detected in "${SHEET_TABS.INTERNS}" at row ${rowNumber}.`,
+          statusCode: 500,
+        });
+      }
+      seenIds.add(record.internId);
+      results.push({ rowNumber, record });
+    }
+    return results;
   }
 
   public async findByInternId(internId: string): Promise<InternProfile | null> {

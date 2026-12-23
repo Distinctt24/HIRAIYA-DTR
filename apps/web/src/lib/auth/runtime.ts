@@ -12,11 +12,15 @@ import {
   CachedSheetsTransport,
   GoogleSheetsTransport,
   InProcessWriteLockManager,
+  RegistrationOnboardingService,
+  ShiftAttendanceService,
   SheetsAdminAuditRepository,
   SheetsAttendanceRepository,
   SheetsAuditLogRepository,
   SheetsCorrectionRepository,
   SheetsHolidayRepository,
+  SheetsRegistrationRequestRepository,
+  SheetsShiftEventRepository,
   SheetsUserRepository,
   parseGoogleSheetsConfig,
 } from "@/lib/sheets";
@@ -44,6 +48,10 @@ export interface AppRuntime {
   readonly auditLogs: AuditLogRepository;
   readonly adminAudit: AdminAuditRepository;
   readonly holidays: HolidayRepository;
+  readonly shiftEvents?: SheetsShiftEventRepository;
+  readonly shiftService?: ShiftAttendanceService;
+  readonly registrations?: SheetsRegistrationRequestRepository;
+  readonly onboardingService?: RegistrationOnboardingService;
   readonly locks: WriteLockManager;
   readonly dataService: AttendanceDataService;
   readonly nonceCache: BotNonceReplayCacheLike;
@@ -138,6 +146,21 @@ export function getAppRuntime(): AppRuntime {
     holidays,
     locks,
   });
+  const shiftEvents = new SheetsShiftEventRepository(transport);
+  const shiftService = new ShiftAttendanceService({
+    shiftEvents,
+    users,
+    holidays,
+    locks,
+  });
+  const registrations = new SheetsRegistrationRequestRepository(transport);
+  const onboardingService = new RegistrationOnboardingService({
+    registrations,
+    users,
+    adminAudit,
+    adminServices: { users, holidays, adminAudit, dataService, locks },
+    locks,
+  });
 
   cachedRuntime = {
     authConfig,
@@ -148,6 +171,10 @@ export function getAppRuntime(): AppRuntime {
     auditLogs,
     adminAudit,
     holidays,
+    shiftEvents,
+    shiftService,
+    registrations,
+    onboardingService,
     locks,
     dataService,
     nonceCache,

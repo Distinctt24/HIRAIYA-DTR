@@ -54,7 +54,7 @@ describe("Spreadsheet Initialization Utility (Offline Mocked)", () => {
 
     expect(res.dryRun).toBe(true);
     expect(res.spreadsheetTitle).toBe("HIRAIYA DTR — TEST");
-    expect(res.actions).toHaveLength(8);
+    expect(res.actions).toHaveLength(10);
     expect(res.actions.every((a) => a.status === "CREATE_TAB_AND_HEADERS")).toBe(true);
     expect(createdTabs).toHaveLength(0);
   });
@@ -96,7 +96,7 @@ describe("Spreadsheet Initialization Utility (Offline Mocked)", () => {
       nowIso: "2027-01-04T08:00:00+08:00",
     });
 
-    expect(createdTabs).toHaveLength(7);
+    expect(createdTabs).toHaveLength(9);
     expect(res1.seededUsersCount).toBe(5);
     expect(res1.seededHolidaysCount).toBeGreaterThanOrEqual(25);
 

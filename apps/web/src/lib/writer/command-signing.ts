@@ -62,10 +62,16 @@ export function createSignedWriteCommand(params: {
     throw new Error("WRITE_COMMAND_SIGNING_SECRET must be at least 32 characters.");
   }
   const nowMs = params.nowMs ?? Date.now();
-  const defaultTtlMs =
-    params.operationType === "TIME_IN" || params.operationType === "TIME_OUT"
-      ? DEFAULT_ATTENDANCE_COMMAND_TTL_MS
-      : DEFAULT_WORKFLOW_COMMAND_TTL_MS;
+  const isAttendanceEvent =
+    params.operationType === "TIME_IN" ||
+    params.operationType === "TIME_OUT" ||
+    params.operationType === "SHIFT_BREAK_OUT" ||
+    params.operationType === "SHIFT_BREAK_IN" ||
+    params.operationType === "SHIFT_PAUSE" ||
+    params.operationType === "SHIFT_RESUME";
+  const defaultTtlMs = isAttendanceEvent
+    ? DEFAULT_ATTENDANCE_COMMAND_TTL_MS
+    : DEFAULT_WORKFLOW_COMMAND_TTL_MS;
   const ttlMs = params.ttlMs ?? defaultTtlMs;
   const issuedAt = new Date(nowMs).toISOString();
   const expiresAt = new Date(nowMs + ttlMs).toISOString();

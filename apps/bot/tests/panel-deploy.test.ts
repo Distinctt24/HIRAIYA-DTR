@@ -193,7 +193,7 @@ describe("Attendance Panel Deployment & Offline Bot Bootstrap", () => {
     expect(payload.embeds[0]?.toJSON().description).toContain("**TESTING ENVIRONMENT**");
     expect(payload.embeds[0]?.toJSON().description).toContain("subject to management approval");
     expect(payload.embeds[0]?.toJSON().description).toContain(
-      "My DTR requires the local web application to be running.",
+      "All confirmations, live timer snapshots, and error notices are sent privately.",
     );
   });
 });

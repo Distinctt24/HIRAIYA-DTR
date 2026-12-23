@@ -46,6 +46,7 @@ export interface AdminUserMutationInput {
   readonly team: string;
   readonly role: InternProfile["role"];
   readonly canEditAttendance: boolean;
+  readonly permissions?: readonly ("ONBOARDING_REVIEW")[];
   readonly supervisorId?: string;
   readonly requiredMinutes: number;
   readonly startDate: string;
@@ -116,6 +117,7 @@ export async function executeAdminUserMutation(
     team: input.team,
     role: input.role,
     canEditAttendance: input.canEditAttendance,
+    permissions: input.permissions ?? [],
     supervisorId: input.supervisorId?.trim() ?? "",
     requiredMinutes: input.requiredMinutes,
     startDate: input.startDate,
@@ -387,6 +389,7 @@ export async function executeAdminUserMutation(
       team: input.team,
       role: input.role,
       canEditAttendance: input.canEditAttendance,
+      ...(input.permissions && input.permissions.length > 0 ? { permissions: [...new Set(input.permissions)] } : {}),
       supervisorId: resolvedSupervisorId,
       supervisorName: resolvedSupervisorName,
       requiredMinutes: input.requiredMinutes,

@@ -1,5 +1,24 @@
 export type UserRole = "INTERN" | "SUPERVISOR" | "ADMIN";
 export type AccountStatus = "ACTIVE" | "COMPLETED" | "INACTIVE";
+/**
+ * Restricted, least-privilege capabilities that may be explicitly granted
+ * alongside a primary role (e.g. an INTERN granted ONBOARDING_REVIEW keeps
+ * personal attendance access without being promoted to ADMIN).
+ */
+export type AccountPermission = "ONBOARDING_REVIEW";
+
+export type ShiftState = "OFF_DUTY" | "WORKING" | "ON_BREAK" | "PAUSED" | "CLOSED";
+
+export type ShiftEventType =
+  | "TIME_IN"
+  | "TIME_OUT"
+  | "BREAK_OUT"
+  | "BREAK_IN"
+  | "SESSION_PAUSE"
+  | "SESSION_RESUME";
+
+export type RegistrationRequestStatus = "PENDING" | "APPROVED" | "DENIED";
+export type RegistrationNotificationState = "QUEUED" | "SENT" | "FAILED";
 
 export type SessionSource = "DISCORD" | "SUPERVISOR_MANUAL" | "CORRECTION_APPROVAL";
 export type SessionStatus =
@@ -38,6 +57,8 @@ export interface InternProfile {
   role: UserRole;
   /** Explicit supervisor edit authority flag (Admin never inherits this automatically). */
   canEditAttendance: boolean;
+  /** Explicit least-privilege capabilities (e.g. ONBOARDING_REVIEW); never inferred from Discord roles. */
+  permissions?: readonly AccountPermission[];
   supervisorId?: string;
   supervisorName: string;
   /** Stored in integer minutes (default 29,160 = 486h). */
@@ -169,7 +190,7 @@ export interface AdjustmentLog {
 
 export type AdminAuditOperationState = "PREPARED" | "APPLIED" | "FAILED" | "RECONCILED";
 
-export type AdminAuditEntityType = "USER" | "HOLIDAY_CALENDAR";
+export type AdminAuditEntityType = "USER" | "HOLIDAY_CALENDAR" | "REGISTRATION_REQUEST";
 
 export type AdminAuditAction =
   | "USER_CREATE"
@@ -180,7 +201,10 @@ export type AdminAuditAction =
   | "STATUS_CHANGE"
   | "REQUIRED_MINUTES_CHANGE"
   | "IDENTITY_REMAP"
-  | "HOLIDAY_CALENDAR_REPLACE";
+  | "HOLIDAY_CALENDAR_REPLACE"
+  | "REGISTRATION_APPROVE"
+  | "REGISTRATION_DENY"
+  | "REGISTRATION_ACTIVATE";
 
 export interface AdminAuditEvent {
   eventId: string;
@@ -196,6 +220,84 @@ export interface AdminAuditEvent {
   idempotencyKey: string | null;
   payloadHash: string | null;
   createdAt: string;
+}
+
+export interface ShiftEvent {
+  eventId: string;
+  shiftId: string;
+  internId: string;
+  /** Original TIME_IN calendar date in Asia/Manila (YYYY-MM-DD); preserved across midnight. */
+  attributionDate: string;
+  eventType: ShiftEventType;
+  eventTimestamp: string; // ISO-8601
+  resultingState: ShiftState;
+  source: SessionSource;
+  idempotencyKey: string;
+  notes: string;
+  createdAt: string;
+}
+
+export interface ShiftInterval {
+  kind: "WORKING" | "ON_BREAK" | "PAUSED";
+  startTimestamp: string;
+  endTimestamp: string | null;
+  durationSeconds: number;
+}
+
+export interface ShiftSnapshot {
+  shiftId: string;
+  internId: string;
+  attributionDate: string;
+  state: ShiftState;
+  timeInTimestamp: string;
+  timeOutTimestamp: string | null;
+  lastEventTimestamp: string;
+  isOvernight: boolean;
+  requiresSupervisorApproval: boolean;
+  activeWorkSeconds: number;
+  remainingWorkSeconds: number;
+  excessWorkSeconds: number;
+  breakSeconds: number;
+  remainingBreakSeconds: number;
+  excessBreakSeconds: number;
+  pausedSeconds: number;
+  creditedSeconds: number;
+  /** Integer minutes derived once from total seconds (no per-segment rounding drift). */
+  renderedMinutes: number;
+  breakMinutes: number;
+  excessBreakMinutes: number;
+  pausedMinutes: number;
+  creditedMinutes: number;
+  excessWorkMinutes: number;
+  targetMet: boolean;
+  expectedCompletionTimestamp: string | null;
+  intervals: ShiftInterval[];
+  events: ShiftEvent[];
+}
+
+export interface RegistrationRequest {
+  requestId: string;
+  discordUserId: string;
+  discordUsername: string;
+  guildNickname: string;
+  guildId: string;
+  matchedRoleIds: string[];
+  status: RegistrationRequestStatus;
+  notificationState: RegistrationNotificationState;
+  discordMessageId: string | null;
+  discordChannelId: string | null;
+  proposedFullName: string;
+  proposedTeam: string;
+  proposedSchool: string;
+  proposedCourse: string;
+  proposedStartDate: string;
+  proposedRequiredMinutes: number;
+  proposedSupervisorId: string;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  reviewNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ApiSuccessResponse<T> {

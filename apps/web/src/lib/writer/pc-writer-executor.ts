@@ -3,7 +3,11 @@ import {
   type InternProfile,
   type SignedWriteCommandEnvelope,
 } from "@hiraiya/core";
-import { AdminSaveHolidaysSchema, AdminUpsertUserSchema } from "@/lib/auth/api-schemas";
+import {
+  ActivateApprovedInternSchema,
+  AdminSaveHolidaysSchema,
+  AdminUpsertUserSchema,
+} from "@/lib/auth/api-schemas";
 import {
   executeAdminHolidaysMutation,
   executeAdminUserMutation,
@@ -11,21 +15,31 @@ import {
 } from "@/lib/sheets/admin-mutations";
 import { SheetsDataError } from "@/lib/sheets/errors";
 import type { AttendanceDataService } from "@/lib/sheets/orchestrator";
+import type {
+  RegistrationOnboardingService,
+  ShiftAttendanceService,
+} from "@/lib/sheets/shift-and-onboarding-repos";
 import type { WriteExecutionResult } from "./pc-writer-worker";
 
 export interface PcWriterExecutorServices extends AdminMutationServices {
   readonly dataService: AttendanceDataService;
+  readonly shiftService?: ShiftAttendanceService;
+  readonly onboardingService?: RegistrationOnboardingService;
 }
 
 /**
- * Authoritative command executor for all 9 signed write operations supported by
+ * Authoritative command executor for all signed write operations supported by
  * the outbound-only Windows PC writer:
- * - Intern: `TIME_IN`, `TIME_OUT`, `SUBMIT_CORRECTION`
+ * - Intern Attendance & Flexible Shifts: `TIME_IN`, `TIME_OUT`, `SHIFT_BREAK_OUT`,
+ *   `SHIFT_BREAK_IN`, `SHIFT_PAUSE`, `SHIFT_RESUME`, `SUBMIT_CORRECTION`
  * - Supervisor: `REVIEW_CORRECTION`, `SUPERVISOR_ADD_SESSION`, `SUPERVISOR_EDIT_SESSION`
- * - Administrator: `ADMIN_CREATE_USER`, `ADMIN_UPDATE_USER`, `ADMIN_UPDATE_HOLIDAYS`
+ * - Administrator & Onboarding: `ADMIN_CREATE_USER`, `ADMIN_UPDATE_USER`,
+ *   `ADMIN_UPDATE_HOLIDAYS`, `CREATE_REGISTRATION_REQUEST`,
+ *   `REVIEW_REGISTRATION_REQUEST`, `MARK_REGISTRATION_NOTIFIED`,
+ *   `ACTIVATE_APPROVED_INTERN`
  *
  * Preserves authoritative event timestamps (`payload.requestedAt` or `cmd.issuedAt`)
- * so queue processing latency NEVER alters recorded Time In / Time Out timestamps.
+ * so queue processing latency NEVER alters recorded shift timestamps.
  */
 export function createPcWriterCommandExecutor(services: PcWriterExecutorServices) {
   return async function executeMutation(
@@ -50,9 +64,27 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
           idempotencyKey: cmd.idempotencyKey,
           source: "DISCORD",
         });
+        let shiftSnapshot = null;
+        if (services.shiftService) {
+          try {
+            const sh = await services.shiftService.recordShiftEvent({
+              internId: actor.internId,
+              eventType: "TIME_IN",
+              nowTimestamp,
+              idempotencyKey: `shift:${cmd.idempotencyKey}`,
+              source: "DISCORD",
+            });
+            shiftSnapshot = sh.snapshot;
+          } catch {
+            // Legacy 8-tab sheets without `Shift Events` tab continue cleanly
+          }
+        }
         return {
           statusCode: data.idempotentReplay ? 200 : 201,
-          resultData: data as unknown as Record<string, unknown>,
+          resultData: {
+            ...(data as unknown as Record<string, unknown>),
+            ...(shiftSnapshot ? { shift: shiftSnapshot } : {}),
+          },
         };
       }
 
@@ -62,9 +94,58 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
           nowTimestamp,
           idempotencyKey: cmd.idempotencyKey,
         });
+        let shiftSnapshot = null;
+        if (services.shiftService) {
+          try {
+            const sh = await services.shiftService.recordShiftEvent({
+              internId: actor.internId,
+              eventType: "TIME_OUT",
+              nowTimestamp,
+              idempotencyKey: `shift:${cmd.idempotencyKey}`,
+              source: "DISCORD",
+            });
+            shiftSnapshot = sh.snapshot;
+          } catch {
+            // Legacy 8-tab sheets without `Shift Events` tab continue cleanly
+          }
+        }
         return {
           statusCode: 200,
-          resultData: data as unknown as Record<string, unknown>,
+          resultData: {
+            ...(data as unknown as Record<string, unknown>),
+            ...(shiftSnapshot ? { shift: shiftSnapshot } : {}),
+          },
+        };
+      }
+
+      case "SHIFT_BREAK_OUT":
+      case "SHIFT_BREAK_IN":
+      case "SHIFT_PAUSE":
+      case "SHIFT_RESUME": {
+        if (!services.shiftService) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Shift attendance service is not configured on this writer.",
+            statusCode: 503,
+          });
+        }
+        const eventTypeMap = {
+          SHIFT_BREAK_OUT: "BREAK_OUT",
+          SHIFT_BREAK_IN: "BREAK_IN",
+          SHIFT_PAUSE: "SESSION_PAUSE",
+          SHIFT_RESUME: "SESSION_RESUME",
+        } as const;
+        const result = await services.shiftService.recordShiftEvent({
+          internId: actor.internId,
+          eventType: eventTypeMap[cmd.operationType],
+          nowTimestamp,
+          idempotencyKey: cmd.idempotencyKey,
+          source: "DISCORD",
+          notes: typeof cmd.payload.notes === "string" ? cmd.payload.notes : undefined,
+        });
+        return {
+          statusCode: result.idempotentReplay ? 200 : 201,
+          resultData: result as unknown as Record<string, unknown>,
         };
       }
 
@@ -136,6 +217,7 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
           team: cmd.payload.team,
           role: cmd.payload.role,
           canEditAttendance: cmd.payload.canEditAttendance,
+          permissions: Array.isArray(cmd.payload.permissions) ? cmd.payload.permissions : undefined,
           supervisorId: cmd.payload.supervisorId ?? "",
           requiredMinutes: cmd.payload.requiredMinutes,
           startDate: cmd.payload.startDate,
@@ -216,6 +298,99 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
             calendarVersion: result.calendarVersion,
             idempotentReplay: result.idempotentReplay,
           },
+        };
+      }
+
+      case "CREATE_REGISTRATION_REQUEST": {
+        if (!services.onboardingService) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Onboarding service is not configured on this writer.",
+            statusCode: 503,
+          });
+        }
+        const res = await services.onboardingService.createOrRetrievePendingRequest({
+          discordUserId: String(cmd.payload.discordUserId ?? ""),
+          discordUsername: String(cmd.payload.discordUsername ?? ""),
+          guildNickname: String(cmd.payload.guildNickname ?? ""),
+          guildId: String(cmd.payload.guildId ?? ""),
+          matchedRoleIds: Array.isArray(cmd.payload.matchedRoleIds)
+            ? cmd.payload.matchedRoleIds.map(String)
+            : [],
+        });
+        return {
+          statusCode: res.created ? 201 : 200,
+          resultData: res as unknown as Record<string, unknown>,
+        };
+      }
+
+      case "MARK_REGISTRATION_NOTIFIED": {
+        if (!services.onboardingService) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Onboarding service is not configured on this writer.",
+            statusCode: 503,
+          });
+        }
+        const updated = await services.onboardingService.markNotificationDelivered({
+          requestId: String(cmd.payload.requestId ?? ""),
+          discordMessageId: String(cmd.payload.discordMessageId ?? ""),
+          discordChannelId: String(cmd.payload.discordChannelId ?? ""),
+        });
+        return {
+          statusCode: 200,
+          resultData: { request: updated },
+        };
+      }
+
+      case "REVIEW_REGISTRATION_REQUEST": {
+        if (!services.onboardingService) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Onboarding service is not configured on this writer.",
+            statusCode: 503,
+          });
+        }
+        const res = await services.onboardingService.reviewRegistrationRequest({
+          requestId: String(cmd.payload.requestId ?? ""),
+          reviewerUserId: actor.internId,
+          decision: cmd.payload.decision as "APPROVED" | "DENIED",
+          reviewNotes: typeof cmd.payload.reviewNotes === "string" ? cmd.payload.reviewNotes : undefined,
+          idempotencyKey: cmd.idempotencyKey,
+        });
+        return {
+          statusCode: 200,
+          resultData: res as unknown as Record<string, unknown>,
+        };
+      }
+
+      case "ACTIVATE_APPROVED_INTERN": {
+        if (!services.onboardingService) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES.STORAGE_UNAVAILABLE,
+            message: "Onboarding service is not configured on this writer.",
+            statusCode: 503,
+          });
+        }
+        const parsed = ActivateApprovedInternSchema.safeParse(cmd.payload);
+        if (!parsed.success) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES.INCOMPLETE_PROFILE,
+            message:
+              parsed.error.issues[0]?.message ??
+              "Incomplete intern profile; all mandatory fields are required before activation.",
+            statusCode: 400,
+          });
+        }
+        const res = await services.onboardingService.activateApprovedIntern({
+          requestId: String(cmd.payload.requestId ?? ""),
+          actorUserId: actor.internId,
+          ...parsed.data,
+          idempotencyKey: cmd.idempotencyKey,
+        });
+        return {
+          statusCode: 201,
+          resultData: res as unknown as Record<string, unknown>,
         };
       }
     }

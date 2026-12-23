@@ -10,6 +10,8 @@ import {
   type CorrectionRequestType,
   type DailySummary,
   type InternshipProgress,
+  type ShiftEvent,
+  type ShiftSnapshot,
 } from "@hiraiya/core";
 import {
   AUTHORIZED_VERCEL_BYPASS_ORIGINS,
@@ -56,6 +58,34 @@ export interface BotProgressResponse {
   fullName: string;
   activeSession: AttendanceSession | null;
   progress: InternshipProgress | null;
+  openShift?: ShiftSnapshot | null;
+}
+
+export interface BotShiftEventResponse {
+  event: ShiftEvent;
+  snapshot: ShiftSnapshot;
+  idempotentReplay: boolean;
+}
+
+export interface QueuedRegistrationSummary {
+  requestId: string;
+  discordUserId: string;
+  discordUsername: string;
+  guildNickname: string;
+  guildId: string;
+  matchedRoleIds: string[];
+  status: string;
+  createdAt: string;
+}
+
+export interface BotRegistrationDecisionResponse {
+  request: {
+    requestId: string;
+    status: "APPROVED" | "DENIED";
+    reviewedBy: string | null;
+    reviewedAt: string | null;
+  };
+  idempotentReplay: boolean;
 }
 
 export interface BotCorrectionResponse {
@@ -120,12 +150,29 @@ export class BotPendingOperationError extends BotApiError {
 export interface SharedAttendanceApiClient {
   timeIn(input: { discordUserId: string; idempotencyKey: string }): Promise<BotTimeInResponse>;
   timeOut(input: { discordUserId: string; idempotencyKey: string }): Promise<BotTimeOutResponse>;
+  recordShiftEvent?(input: {
+    discordUserId: string;
+    eventType: "BREAK_OUT" | "BREAK_IN" | "SESSION_PAUSE" | "SESSION_RESUME";
+    idempotencyKey: string;
+  }): Promise<BotShiftEventResponse>;
   getProgress(discordUserId: string): Promise<BotProgressResponse>;
   submitCorrection(input: BotCorrectionInput): Promise<BotCorrectionResponse>;
   getOperationStatus?(input: {
     commandId: string;
     discordUserId: string;
   }): Promise<BotOperationStatusResponse | null>;
+  listQueuedRegistrations?(): Promise<{ queued: QueuedRegistrationSummary[] }>;
+  markRegistrationNotified?(input: {
+    requestId: string;
+    discordMessageId: string;
+    discordChannelId: string;
+  }): Promise<unknown>;
+  submitRegistrationDecision?(input: {
+    requestId: string;
+    reviewerDiscordUserId: string;
+    decision: "APPROVED" | "DENIED";
+    idempotencyKey: string;
+  }): Promise<BotRegistrationDecisionResponse>;
 }
 
 const ApiEnvelopeSchema = z.discriminatedUnion("ok", [
@@ -497,6 +544,66 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
         proposedStartTimestamp: input.proposedStartTimestamp ?? null,
         proposedEndTimestamp: input.proposedEndTimestamp ?? null,
         reason: input.reason,
+      },
+      idempotencyKey: input.idempotencyKey,
+    });
+  }
+
+  public async recordShiftEvent(input: {
+    discordUserId: string;
+    eventType: "BREAK_OUT" | "BREAK_IN" | "SESSION_PAUSE" | "SESSION_RESUME";
+    idempotencyKey: string;
+  }): Promise<BotShiftEventResponse> {
+    return this.request<BotShiftEventResponse>({
+      method: "POST",
+      pathWithQuery: "/api/bot/shift-event",
+      body: {
+        discordUserId: input.discordUserId,
+        eventType: input.eventType,
+      },
+      idempotencyKey: input.idempotencyKey,
+    });
+  }
+
+  public async listQueuedRegistrations(): Promise<{ queued: QueuedRegistrationSummary[] }> {
+    return this.request<{ queued: QueuedRegistrationSummary[] }>({
+      method: "GET",
+      pathWithQuery: "/api/bot/registrations",
+    });
+  }
+
+  public async markRegistrationNotified(input: {
+    requestId: string;
+    discordMessageId: string;
+    discordChannelId: string;
+  }): Promise<unknown> {
+    return this.request({
+      method: "POST",
+      pathWithQuery: "/api/bot/registrations",
+      body: {
+        action: "MARK_NOTIFIED",
+        requestId: input.requestId,
+        discordMessageId: input.discordMessageId,
+        discordChannelId: input.discordChannelId,
+      },
+      idempotencyKey: `notify:${input.requestId}`,
+    });
+  }
+
+  public async submitRegistrationDecision(input: {
+    requestId: string;
+    reviewerDiscordUserId: string;
+    decision: "APPROVED" | "DENIED";
+    idempotencyKey: string;
+  }): Promise<BotRegistrationDecisionResponse> {
+    return this.request<BotRegistrationDecisionResponse>({
+      method: "POST",
+      pathWithQuery: "/api/bot/registrations",
+      body: {
+        action: "REVIEW_DECISION",
+        requestId: input.requestId,
+        reviewerDiscordUserId: input.reviewerDiscordUserId,
+        decision: input.decision,
       },
       idempotencyKey: input.idempotencyKey,
     });

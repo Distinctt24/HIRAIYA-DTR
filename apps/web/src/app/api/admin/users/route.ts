@@ -81,6 +81,7 @@ async function handleAdminUserMutation(request: Request, mode: "create_only" | "
           team: body.team,
           role: body.role,
           canEditAttendance: body.canEditAttendance,
+          permissions: body.permissions ?? [],
           supervisorId: body.supervisorId?.trim() ?? "",
           requiredMinutes: body.requiredMinutes,
           startDate: body.startDate,

@@ -28,7 +28,7 @@ describe("@hiraiya/core Phase 6 scaffold invariants", () => {
       "Jazer Salazar",
       "Kenneth Hondo",
     ]);
-    expect(Object.keys(SHEET_TABS)).toHaveLength(8);
+    expect(Object.keys(SHEET_TABS)).toHaveLength(10);
     expect(DEFAULT_HOLIDAYS_2026_2027.length).toBeGreaterThanOrEqual(25);
   });
 

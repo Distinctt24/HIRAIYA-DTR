@@ -731,7 +731,7 @@ describe("Phase 10D.5 — Outbound-Only Single PC Writer & Failure Injection (Of
         nowMs: Date.UTC(2026, 11, 22, 16, 0, 0), // 00:00 Asia/Manila off-hours
         lastCommandAtMs: null,
       }),
-    ).toBe(60_000);
+    ).toBe(30_000);
     expect(computeAdaptivePollDelayMs({ nowMs: now, budgetBackoffActive: true })).toBe(120_000);
 
     // Redis outage fails closed

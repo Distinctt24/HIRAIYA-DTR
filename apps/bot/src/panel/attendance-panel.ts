@@ -15,8 +15,17 @@ import {
 export const ATTENDANCE_PANEL_IDS = {
   TIME_IN: "hiraiya:v1:attendance:time_in",
   TIME_OUT: "hiraiya:v1:attendance:time_out",
+  BREAK_OUT: "hiraiya:v1:attendance:break_out",
+  BREAK_IN: "hiraiya:v1:attendance:break_in",
+  SESSION_PAUSE: "hiraiya:v1:attendance:session_pause",
+  SESSION_RESUME: "hiraiya:v1:attendance:session_resume",
   MY_PROGRESS: "hiraiya:v1:attendance:my_progress",
   REQUEST_CORRECTION: "hiraiya:v1:attendance:request_correction",
+} as const;
+
+export const APPROVAL_BUTTON_PREFIX = {
+  APPROVE: "hiraiya:v1:reg_approve:",
+  DENY: "hiraiya:v1:reg_deny:",
 } as const;
 
 export const CORRECTION_MODAL_IDS = {
@@ -63,7 +72,10 @@ export function buildTrustedMyDtrUrl(appBaseUrl: string): string {
 
 /**
  * Pure builder for the #intern-attendance interactive panel containing all
- * five documented actions: Time In, Time Out, My Progress, Request Correction, My DTR.
+ * nine documented actions arranged in three Discord-compliant ActionRows:
+ * Row 1: Time In, Time Out, Break-Out, Break-In
+ * Row 2: Session Pause, Session Resume, My Progress
+ * Row 3: Request Correction, My DTR (native Link)
  */
 export function buildAttendancePanelPayload(appBaseUrl: string) {
   const myDtrUrl = buildTrustedMyDtrUrl(appBaseUrl);
@@ -72,18 +84,18 @@ export function buildAttendancePanelPayload(appBaseUrl: string) {
     .setColor(0x354d5c) // HIRAIYA Deep Slate
     .setTitle(ATTENDANCE_PANEL_TITLE)
     .setDescription(
-      "Record your daily internship attendance, review your credited hours, or access your Daily Time Record (DTR).\n\n" +
+      "Record your flexible internship shift, manage breaks and session pauses, review your credited hours, or access your Daily Time Record (DTR).\n\n" +
         "**TESTING ENVIRONMENT**\n" +
         "This panel is for Team Takumi's system integration testing. Attendance recorded here is not an official internship attendance record.\n\n" +
-        "**Attendance Rules (Asia/Manila · UTC+8)**\n" +
-        "• Multiple attendance sessions per day are supported.\n" +
-        "• Current test configuration: maximum **8.00 credited hours** per day with a fixed **1.00-hour** daily break deduction, subject to management approval.\n" +
-        "• Attendance confirmations, progress updates, and error responses are sent privately.\n" +
-        "• My DTR requires the local web application to be running.",
+        "**Flexible Shift Rules (Asia/Manila · UTC+8)**\n" +
+        "• Standard shift target: **08:00:00** active work (`28,800s`) with a strict **01:00:00** (`3,600s`) unpaid break allowance, subject to management approval.\n" +
+        "• Use **Break-Out / Break-In** for breaks and **Session Pause / Session Resume** for non-creditable pauses.\n" +
+        "• Midnight never resets or deducts from an active shift; overnight shifts attribute to your original Time In date.\n" +
+        "• All confirmations, live timer snapshots, and error notices are sent privately.",
     )
     .setFooter({ text: "HIRAIYA Internal Operations · Team Takumi" });
 
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(ATTENDANCE_PANEL_IDS.TIME_IN)
       .setLabel("Time In")
@@ -93,9 +105,31 @@ export function buildAttendancePanelPayload(appBaseUrl: string) {
       .setLabel("Time Out")
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.BREAK_OUT)
+      .setLabel("Break-Out")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.BREAK_IN)
+      .setLabel("Break-In")
+      .setStyle(ButtonStyle.Success),
+  );
+
+  const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.SESSION_PAUSE)
+      .setLabel("Session Pause")
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.SESSION_RESUME)
+      .setLabel("Session Resume")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
       .setCustomId(ATTENDANCE_PANEL_IDS.MY_PROGRESS)
       .setLabel("My Progress")
       .setStyle(ButtonStyle.Secondary),
+  );
+
+  const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(ATTENDANCE_PANEL_IDS.REQUEST_CORRECTION)
       .setLabel("Request Correction")
@@ -104,6 +138,56 @@ export function buildAttendancePanelPayload(appBaseUrl: string) {
       .setLabel("My DTR")
       .setStyle(ButtonStyle.Link)
       .setURL(myDtrUrl),
+  );
+
+  return {
+    embeds: [embed],
+    components: [row1, row2, row3],
+    allowedMentions: { parse: [...SAFE_ALLOWED_MENTIONS.parse], repliedUser: SAFE_ALLOWED_MENTIONS.repliedUser },
+  };
+}
+
+/**
+ * Privacy-safe approval request card posted exclusively to the restricted
+ * `#intern-approval-requests` channel. Excludes legal names, school info,
+ * attendance records, and credentials.
+ */
+export function buildRegistrationApprovalPayload(req: {
+  requestId: string;
+  discordUserId: string;
+  discordUsername: string;
+  guildNickname: string;
+  matchedRoleIds: readonly string[];
+  createdAt: string;
+}) {
+  const embed = new EmbedBuilder()
+    .setColor(0xf47721)
+    .setTitle("New Intern Registration Request")
+    .setDescription(
+      "An eligible HIRAIYA guild member signed into the web portal and is awaiting onboarding review. " +
+        "Approving records your review decision; full profile details must still be completed in the Admin portal before activation.",
+    )
+    .addFields(
+      { name: "Request ID", value: `\`${req.requestId}\``, inline: true },
+      { name: "Server Nickname", value: req.guildNickname || req.discordUsername, inline: true },
+      { name: "Discord User ID", value: `\`${req.discordUserId}\``, inline: true },
+      {
+        name: "Matched Role ID(s)",
+        value: req.matchedRoleIds.length > 0 ? req.matchedRoleIds.map((r) => `\`${r}\``).join(", ") : "None",
+        inline: false,
+      },
+    )
+    .setFooter({ text: "HIRAIYA Onboarding · Authorized Reviewers Only" });
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${APPROVAL_BUTTON_PREFIX.APPROVE}${req.requestId}`)
+      .setLabel("Approve")
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`${APPROVAL_BUTTON_PREFIX.DENY}${req.requestId}`)
+      .setLabel("Deny")
+      .setStyle(ButtonStyle.Danger),
   );
 
   return {
