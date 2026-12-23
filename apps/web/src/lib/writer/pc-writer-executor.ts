@@ -89,11 +89,6 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
       }
 
       case "TIME_OUT": {
-        const data = await services.dataService.recordTimeOut({
-          internId: actor.internId,
-          nowTimestamp,
-          idempotencyKey: cmd.idempotencyKey,
-        });
         let shiftSnapshot = null;
         if (services.shiftService) {
           try {
@@ -105,10 +100,21 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
               source: "DISCORD",
             });
             shiftSnapshot = sh.snapshot;
-          } catch {
-            // Legacy 8-tab sheets without `Shift Events` tab continue cleanly
+          } catch (err) {
+            // Propagate authoritative rounding/boundary rejections; only ignore missing tab on legacy 8-tab sheets
+            if (
+              err instanceof SheetsDataError &&
+              err.code === API_ERROR_CODES.INVALID_ROUNDED_INTERVAL
+            ) {
+              throw err;
+            }
           }
         }
+        const data = await services.dataService.recordTimeOut({
+          internId: actor.internId,
+          nowTimestamp,
+          idempotencyKey: cmd.idempotencyKey,
+        });
         return {
           statusCode: 200,
           resultData: {
@@ -119,6 +125,9 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
       }
 
       case "SHIFT_BREAK_OUT":
+      case "SHIFT_LUNCH_BREAK_OUT":
+      case "SHIFT_BREAK_1_OUT":
+      case "SHIFT_BREAK_2_OUT":
       case "SHIFT_BREAK_IN":
       case "SHIFT_PAUSE":
       case "SHIFT_RESUME": {
@@ -131,6 +140,9 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
         }
         const eventTypeMap = {
           SHIFT_BREAK_OUT: "BREAK_OUT",
+          SHIFT_LUNCH_BREAK_OUT: "LUNCH_BREAK_OUT",
+          SHIFT_BREAK_1_OUT: "BREAK_1_OUT",
+          SHIFT_BREAK_2_OUT: "BREAK_2_OUT",
           SHIFT_BREAK_IN: "BREAK_IN",
           SHIFT_PAUSE: "SESSION_PAUSE",
           SHIFT_RESUME: "SESSION_RESUME",

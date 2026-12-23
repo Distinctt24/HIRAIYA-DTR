@@ -303,7 +303,7 @@ export default async function InternDtrPage({
             description={
               filter.mode === "month" && totalAllTimeSummariesCount > 0
                 ? "No completed daily summaries exist in this calendar month. Switch to All Records or choose another month to review your recorded history."
-                : "Your completed daily attendance summaries will appear here after recording Time In and Time Out through JOEY on Discord."
+                : "Your completed daily attendance summaries will appear here after recording Time In and Time Out through Tokimori on Discord."
             }
             action={
               filter.mode === "month" && totalAllTimeSummariesCount > 0 ? (

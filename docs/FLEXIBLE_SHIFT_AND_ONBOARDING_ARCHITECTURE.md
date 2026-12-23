@@ -54,3 +54,12 @@ In addition to existing `M-01`–`M-12` (`docs/MANAGEMENT_POLICY_DECISIONS.md`),
 3. Verify overnight shift attribution, break overage (`>3,600s`), and `LiveShiftTimerCard` browser countdown on `/intern`.
 4. Verify end-to-end Discord onboarding: eligible unregistered synthetic intern login → deduplicated `PENDING` row → `#intern-approval-requests` card → authorized `ONBOARDING_REVIEW` approve/deny + self-approval `403` + incomplete-profile activation `400` + complete activation `201`.
 5. Restore Vercel staging to protected read-only `HIRAIYA DTR — TEST` (`DISTRIBUTED_WRITES_ENABLED=false`, `WRITER_COORDINATION_MODE=upstash_redis`, `REDIS_KEY_NAMESPACE=staging`) and stop both workers.
+
+---
+
+## Tokimori v2 Addendum (December 23, 2026)
+
+Superseded for new shifts (`policyVersion = "TOKIMORI_FLEXIBLE_V2"`) by the centralized policy specification in `docs/TOKIMORI_ATTENDANCE_POLICY_AND_ACCEPTANCE.md`:
+- Bot rebranded from JOEY to **Tokimori (時守 · Keeper of Time)** with an **11-action 4-row** panel (`Time In`, `Time Out`, `My Progress` | `LB · 30m`, `B1 · 15m`, `B2 · 15m`, `Break In` | `Session Pause`, `Session Resume` | `Request Correction`, `My DTR`).
+- Additive Schema v2.1 columns on `Shift Events` (`L: official_timestamp`, `M: break_type`, `N: policy_version`) via `apps/web/src/scripts/migrate-schema-v2-1.ts` (legacy `FLEXIBLE_SHIFT_V1` rows preserved unchanged).
+- Confirmed development rules `TP-01`–`TP-07` implemented in `packages/core/src/shift/shift-engine.ts`.

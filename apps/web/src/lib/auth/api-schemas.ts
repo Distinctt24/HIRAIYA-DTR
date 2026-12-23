@@ -132,7 +132,15 @@ export const AdminSaveHolidaysSchema = z
 export const BotShiftEventSchema = z
   .object({
     discordUserId: z.string().trim().min(1).max(64),
-    eventType: z.enum(["BREAK_OUT", "BREAK_IN", "SESSION_PAUSE", "SESSION_RESUME"]),
+    eventType: z.enum([
+      "BREAK_OUT",
+      "LUNCH_BREAK_OUT",
+      "BREAK_1_OUT",
+      "BREAK_2_OUT",
+      "BREAK_IN",
+      "SESSION_PAUSE",
+      "SESSION_RESUME",
+    ]),
     notes: z.string().trim().max(300).optional(),
   })
   .strict();

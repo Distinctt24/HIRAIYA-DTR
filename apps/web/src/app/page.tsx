@@ -47,9 +47,9 @@ export default async function HomePage() {
               Internship Attendance &amp; Daily Time Record System
             </h1>
             <p className="text-sm leading-relaxed text-ink-secondary">
-              Centralized internship attendance tracking integrated with JOEY on Discord,
-              supervisor correction review, audited adjustments, and official A4 Daily Time Record
-              (DTR) reporting.
+              Centralized internship attendance tracking integrated with Tokimori (時守 · Keeper of
+              Time) on Discord, supervisor correction review, audited adjustments, and official A4
+              Daily Time Record (DTR) reporting.
             </p>
           </CardHeader>
 

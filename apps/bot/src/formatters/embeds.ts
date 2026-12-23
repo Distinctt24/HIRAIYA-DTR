@@ -4,6 +4,7 @@ import {
   formatMinutesAsDuration,
   formatMinutesAsHours,
   formatSecondsAsHms,
+  formatSecondsAsMmSs,
 } from "@hiraiya/core";
 import {
   BotApiError,
@@ -25,22 +26,44 @@ const COLORS = {
 } as const;
 
 export function formatTimeInEmbed(res: BotTimeInResponse): EmbedBuilder {
+  const shift = res.shift ?? null;
+  const actualTimeIn = shift?.timeInTimestamp ?? res.session.originalStartTimestamp ?? res.session.startTimestamp;
+  const officialTimeIn = shift?.officialTimeInTimestamp ?? res.session.startTimestamp;
+
   const embed = new EmbedBuilder()
     .setColor(res.requiresSupervisorApproval ? COLORS.WARNING : COLORS.SUCCESS)
     .setTitle("Time In Recorded")
     .addFields(
-      { name: "Attendance Date", value: res.session.attendanceDate, inline: true },
-      { name: "Start Timestamp", value: res.session.startTimestamp, inline: true },
+      { name: "Attendance Date", value: shift?.attributionDate ?? res.session.attendanceDate, inline: true },
+      { name: "Actual Time In", value: actualTimeIn, inline: true },
+      { name: "Official Rounded Time In", value: officialTimeIn, inline: true },
+      { name: "Work Target", value: "08:00:00 (8h active)", inline: true },
+      {
+        name: "Estimated Completion",
+        value: shift?.expectedCompletionTimestamp ?? "8h active from official start",
+        inline: true,
+      },
       { name: "Session ID", value: res.session.sessionId, inline: true },
+      {
+        name: "Break Eligibility",
+        value: "B1 (15m) unlocks after 1h active work · B2 after B1 · LB (30m) after 3h active work",
+        inline: false,
+      },
     )
-    .setFooter({ text: "HIRAIYA Attendance · Private Confirmation" });
+    .setFooter({ text: "Tokimori · 時守 (Keeper of Time) · HIRAIYA Private Confirmation" });
 
   if (res.requiresSupervisorApproval) {
     embed.setDescription(
       "Your session is active. Because today is a weekend or non-working holiday, hours will require supervisor approval before being credited.",
     );
+  } else if (shift?.awaitingOfficialStart) {
+    embed.setDescription(
+      `Your attendance session is recorded. The 8-hour active countdown begins at your official rounded start (**${officialTimeIn}**).`,
+    );
   } else {
-    embed.setDescription("Your attendance session is now active. Remember to click **Time Out** when you finish.");
+    embed.setDescription(
+      "Your flexible attendance shift is now active. Remember to click **Time Out** when you finish.",
+    );
   }
 
   return embed;
@@ -48,28 +71,60 @@ export function formatTimeInEmbed(res: BotTimeInResponse): EmbedBuilder {
 
 export function formatTimeOutEmbed(res: BotTimeOutResponse): EmbedBuilder {
   const isPending = res.session.status === "PENDING_APPROVAL";
+  const shift = res.shift ?? null;
   const todaySummary = res.dailySummaries.find(
-    (d) => d.attendanceDate === res.session.attendanceDate,
+    (d) => d.attendanceDate === (shift?.attributionDate ?? res.session.attendanceDate),
   );
 
   const embed = new EmbedBuilder()
     .setColor(isPending ? COLORS.WARNING : COLORS.SUCCESS)
     .setTitle(isPending ? "Time Out Recorded · Pending Approval" : "Time Out Recorded")
     .addFields(
-      { name: "Time In", value: res.session.startTimestamp, inline: true },
-      { name: "Time Out", value: res.session.endTimestamp ?? "—", inline: true },
       {
-        name: "Session Duration",
-        value:
-          res.session.durationMinutes !== null
+        name: "Actual Time In / Out",
+        value: `${shift?.timeInTimestamp ?? res.session.originalStartTimestamp ?? res.session.startTimestamp} → ${shift?.timeOutTimestamp ?? res.session.originalEndTimestamp ?? res.session.endTimestamp ?? "—"}`,
+        inline: false,
+      },
+      {
+        name: "Official Time In / Out",
+        value: `${shift?.officialTimeInTimestamp ?? res.session.startTimestamp} → ${shift?.officialTimeOutTimestamp ?? res.session.endTimestamp ?? "—"}`,
+        inline: false,
+      },
+      {
+        name: "Active Work Completed",
+        value: shift
+          ? formatSecondsAsHms(shift.activeWorkSeconds)
+          : res.session.durationMinutes !== null
             ? formatMinutesAsDuration(res.session.durationMinutes)
             : "—",
         inline: true,
       },
     )
-    .setFooter({ text: "HIRAIYA Attendance · Private Confirmation" });
+    .setFooter({ text: "Tokimori · 時守 (Keeper of Time) · HIRAIYA Private Confirmation" });
 
-  if (todaySummary) {
+  if (shift) {
+    embed.addFields(
+      {
+        name: "Break Breakdown",
+        value: `LB ${formatSecondsAsMmSs(shift.breaks.lbConsumedSeconds)} · B1 ${formatSecondsAsMmSs(shift.breaks.b1ConsumedSeconds)} · B2 ${formatSecondsAsMmSs(shift.breaks.b2ConsumedSeconds)}`,
+        inline: true,
+      },
+      {
+        name: "Excess Break",
+        value:
+          shift.excessBreakSeconds > 0
+            ? `+${formatSecondsAsHms(shift.excessBreakSeconds)}`
+            : "00:00:00",
+        inline: true,
+      },
+      { name: "Paused Duration", value: formatSecondsAsHms(shift.pausedSeconds), inline: true },
+      {
+        name: "Credited Hours",
+        value: `${formatMinutesAsHours(shift.creditedMinutes)} h`,
+        inline: true,
+      },
+    );
+  } else if (todaySummary) {
     embed.addFields(
       {
         name: "Daily Rendered",
@@ -105,7 +160,7 @@ export function formatProgressEmbed(res: BotProgressResponse): EmbedBuilder {
   const embed = new EmbedBuilder()
     .setColor(isCompleted ? COLORS.ORANGE : COLORS.SLATE)
     .setTitle(isCompleted ? "Internship Requirement Fulfilled" : "My Internship Progress")
-    .setFooter({ text: `HIRAIYA Attendance · ${res.fullName}` });
+    .setFooter({ text: `Tokimori · 時守 · HIRAIYA Attendance · ${res.fullName}` });
 
   if (!p) {
     embed.setDescription(
@@ -141,15 +196,15 @@ export function formatProgressEmbed(res: BotProgressResponse): EmbedBuilder {
 
   if (res.openShift) {
     const s = res.openShift;
+    const b = s.breaks;
     embed.addFields(
       { name: "Shift State", value: s.state, inline: true },
       { name: "Remaining Work", value: formatSecondsAsHms(s.remainingWorkSeconds), inline: true },
       {
-        name: "Break Allowance Left",
-        value:
-          s.excessBreakSeconds > 0
-            ? `00:00:00 (+${formatSecondsAsHms(s.excessBreakSeconds)} over)`
-            : formatSecondsAsHms(s.remainingBreakSeconds),
+        name: "Breaks Left (LB / B1 / B2)",
+        value: b
+          ? `${formatSecondsAsMmSs(b.lbRemainingSeconds)} / ${formatSecondsAsMmSs(b.b1RemainingSeconds)} / ${formatSecondsAsMmSs(b.b2RemainingSeconds)}${s.excessBreakSeconds > 0 ? ` (+${formatSecondsAsHms(s.excessBreakSeconds)} over)` : ""}`
+          : formatSecondsAsHms(s.remainingBreakSeconds),
         inline: true,
       },
     );
@@ -173,13 +228,17 @@ export function formatProgressEmbed(res: BotProgressResponse): EmbedBuilder {
 
 export function formatShiftEventEmbed(res: BotShiftEventResponse): EmbedBuilder {
   const s = res.snapshot;
+  const evType = res.event.eventType;
   const titleMap: Record<string, string> = {
-    BREAK_OUT: "Break Started · Work Timer Paused",
+    LUNCH_BREAK_OUT: "Lunch Break (LB) Started · Work Timer Frozen",
+    BREAK_1_OUT: "Break 1 (B1) Started · Work Timer Frozen",
+    BREAK_2_OUT: "Break 2 (B2) Started · Work Timer Frozen",
+    BREAK_OUT: "Break Started · Work Timer Frozen",
     BREAK_IN: "Break Ended · Work Timer Resumed",
     SESSION_PAUSE: "Session Paused · Work Timer Frozen",
     SESSION_RESUME: "Session Resumed · Working",
   };
-  const title = titleMap[res.event.eventType] ?? "Shift Updated";
+  const title = titleMap[evType] ?? "Shift Updated";
   const color =
     s.excessBreakSeconds > 0
       ? COLORS.WARNING
@@ -187,6 +246,7 @@ export function formatShiftEventEmbed(res: BotShiftEventResponse): EmbedBuilder 
         ? COLORS.SUCCESS
         : COLORS.ORANGE;
 
+  const b = s.breaks;
   const embed = new EmbedBuilder()
     .setColor(color)
     .setTitle(title)
@@ -194,20 +254,59 @@ export function formatShiftEventEmbed(res: BotShiftEventResponse): EmbedBuilder 
       { name: "Current State", value: s.state, inline: true },
       { name: "Active Work", value: formatSecondsAsHms(s.activeWorkSeconds), inline: true },
       { name: "Remaining Work", value: formatSecondsAsHms(s.remainingWorkSeconds), inline: true },
-      { name: "Break Consumed", value: formatSecondsAsHms(s.breakSeconds), inline: true },
-      { name: "Break Remaining", value: formatSecondsAsHms(s.remainingBreakSeconds), inline: true },
+      {
+        name: "LB (30m)",
+        value: b
+          ? `Used ${formatSecondsAsMmSs(b.lbConsumedSeconds)} · Left ${formatSecondsAsMmSs(b.lbRemainingSeconds)}`
+          : "30:00",
+        inline: true,
+      },
+      {
+        name: "B1 (15m)",
+        value: b
+          ? `Used ${formatSecondsAsMmSs(b.b1ConsumedSeconds)} · Left ${formatSecondsAsMmSs(b.b1RemainingSeconds)}`
+          : "15:00",
+        inline: true,
+      },
+      {
+        name: "B2 (15m)",
+        value: b
+          ? `Used ${formatSecondsAsMmSs(b.b2ConsumedSeconds)} · Left ${formatSecondsAsMmSs(b.b2RemainingSeconds)}`
+          : "15:00",
+        inline: true,
+      },
+      {
+        name: "Excess Break",
+        value: s.excessBreakSeconds > 0 ? `+${formatSecondsAsHms(s.excessBreakSeconds)}` : "00:00:00",
+        inline: true,
+      },
       { name: "Paused Total", value: formatSecondsAsHms(s.pausedSeconds), inline: true },
+      {
+        name: "Event Time (Actual)",
+        value: res.event.eventTimestamp,
+        inline: true,
+      },
     )
-    .setFooter({ text: "HIRAIYA Flexible Shift · Authoritative Private Snapshot" });
+    .setFooter({ text: "Tokimori · 時守 (Keeper of Time) · Authoritative Private Snapshot" });
 
   const notes: string[] = [];
+  if (evType === "LUNCH_BREAK_OUT") {
+    notes.push("Overflow sequence: `LB → B1 → B2 → Excess Break` (strict zero grace).");
+  } else if (evType === "BREAK_1_OUT") {
+    notes.push("Overflow sequence: `B1 → B2 → Excess Break` (short breaks never consume Lunch).");
+  } else if (evType === "BREAK_2_OUT") {
+    notes.push("Overflow sequence: `B2 → Excess Break` (short breaks never consume Lunch).");
+  }
+
   if (s.excessBreakSeconds > 0) {
-    notes.push(`Break overage recorded: **+${formatSecondsAsHms(s.excessBreakSeconds)}** (excluded from work credit).`);
+    notes.push(
+      `Excess break recorded: **+${formatSecondsAsHms(s.excessBreakSeconds)}** (excluded from active work without double-deduction).`,
+    );
   }
   if (s.targetMet) {
     notes.push("8-hour active work target reached (`08:00:00`). You may click **Time Out** whenever ready.");
   } else if (s.expectedCompletionTimestamp && s.state === "WORKING") {
-    notes.push(`Estimated shift completion (if uninterrupted): \`${s.expectedCompletionTimestamp}\`.`);
+    notes.push(`Updated estimated completion (if uninterrupted): \`${s.expectedCompletionTimestamp}\`.`);
   }
   if (notes.length > 0) {
     embed.setDescription(notes.join("\n"));
@@ -229,7 +328,7 @@ export function formatRegistrationDecisionEmbed(res: BotRegistrationDecisionResp
       { name: "Decision", value: res.request.status, inline: true },
       { name: "Reviewer", value: res.request.reviewedBy ?? "Authorized Reviewer", inline: true },
     )
-    .setFooter({ text: "HIRAIYA Onboarding · Private Audit Confirmation" });
+    .setFooter({ text: "Tokimori · 時守 · HIRAIYA Onboarding · Private Audit Confirmation" });
 }
 
 export function formatPendingOperationEmbed(params: {
@@ -257,7 +356,7 @@ export function formatPendingOperationEmbed(params: {
       { name: "Operation ID", value: `\`${params.commandId}\``, inline: true },
       { name: "Current Status", value: params.state, inline: true },
     )
-    .setFooter({ text: "HIRAIYA Attendance · Private Status Notice" });
+    .setFooter({ text: "Tokimori · 時守 · HIRAIYA Attendance · Private Status Notice" });
 }
 
 export function formatCorrectionConfirmationEmbed(res: BotCorrectionResponse): EmbedBuilder {
@@ -272,7 +371,7 @@ export function formatCorrectionConfirmationEmbed(res: BotCorrectionResponse): E
       { name: "Attendance Date", value: res.request.attendanceDate, inline: true },
       { name: "Status", value: res.request.status, inline: true },
     )
-    .setFooter({ text: "HIRAIYA Attendance · Private Confirmation" });
+    .setFooter({ text: "Tokimori · 時守 · HIRAIYA Attendance · Private Confirmation" });
 }
 
 /**
@@ -320,6 +419,22 @@ export function formatBotErrorEmbed(err: unknown): EmbedBuilder {
         description = err.message;
         color = COLORS.WARNING;
         break;
+      case API_ERROR_CODES.BREAK_2_REQUIRES_BREAK_1:
+        title = "Break 2 Currently Unavailable";
+        description = err.message;
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.BREAK_NOT_ELIGIBLE:
+      case API_ERROR_CODES.BREAK_EXHAUSTED:
+        title = "Break Currently Unavailable";
+        description = err.message;
+        color = COLORS.WARNING;
+        break;
+      case API_ERROR_CODES.INVALID_ROUNDED_INTERVAL:
+        title = "Official Shift Interval Conflict";
+        description = err.message;
+        color = COLORS.WARNING;
+        break;
       case API_ERROR_CODES.INVALID_SHIFT_TRANSITION:
       case API_ERROR_CODES.SHIFT_ALREADY_OPEN:
       case API_ERROR_CODES.NO_OPEN_SHIFT:
@@ -353,5 +468,5 @@ export function formatBotErrorEmbed(err: unknown): EmbedBuilder {
     .setColor(color)
     .setTitle(title)
     .setDescription(description)
-    .setFooter({ text: "HIRAIYA Attendance · Private Notice" });
+    .setFooter({ text: "Tokimori · 時守 · HIRAIYA Attendance · Private Notice" });
 }

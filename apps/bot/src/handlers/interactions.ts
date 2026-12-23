@@ -319,7 +319,7 @@ async function sendPrivateDebounceNotice(
         ? "Your previous request is still being processed. Please wait a moment for the confirmation reply."
         : "Your previous click was just processed. Please wait 3 seconds before clicking again.",
     )
-    .setFooter({ text: "HIRAIYA Attendance · Private Notice" });
+    .setFooter({ text: "Tokimori · 時守 · HIRAIYA Attendance · Private Notice" });
 
   if (!interaction.replied && !interaction.deferred) {
     await interaction.reply({
@@ -532,12 +532,37 @@ export async function handleAttendanceInteraction(
       }
 
       const shiftEventMap: Partial<
-        Record<string, { eventType: "BREAK_OUT" | "BREAK_IN" | "SESSION_PAUSE" | "SESSION_RESUME"; label: string }>
+        Record<
+          string,
+          {
+            eventType:
+              | "BREAK_OUT"
+              | "LUNCH_BREAK_OUT"
+              | "BREAK_1_OUT"
+              | "BREAK_2_OUT"
+              | "BREAK_IN"
+              | "SESSION_PAUSE"
+              | "SESSION_RESUME";
+            label: string;
+          }
+        >
       > = {
+        [ATTENDANCE_PANEL_IDS.LUNCH_BREAK_OUT]: {
+          eventType: "LUNCH_BREAK_OUT",
+          label: "Lunch Break (LB)",
+        },
+        [ATTENDANCE_PANEL_IDS.BREAK_1_OUT]: { eventType: "BREAK_1_OUT", label: "Break 1 (B1)" },
+        [ATTENDANCE_PANEL_IDS.BREAK_2_OUT]: { eventType: "BREAK_2_OUT", label: "Break 2 (B2)" },
         [ATTENDANCE_PANEL_IDS.BREAK_OUT]: { eventType: "BREAK_OUT", label: "Break-Out" },
-        [ATTENDANCE_PANEL_IDS.BREAK_IN]: { eventType: "BREAK_IN", label: "Break-In" },
-        [ATTENDANCE_PANEL_IDS.SESSION_PAUSE]: { eventType: "SESSION_PAUSE", label: "Session Pause" },
-        [ATTENDANCE_PANEL_IDS.SESSION_RESUME]: { eventType: "SESSION_RESUME", label: "Session Resume" },
+        [ATTENDANCE_PANEL_IDS.BREAK_IN]: { eventType: "BREAK_IN", label: "Break In" },
+        [ATTENDANCE_PANEL_IDS.SESSION_PAUSE]: {
+          eventType: "SESSION_PAUSE",
+          label: "Session Pause",
+        },
+        [ATTENDANCE_PANEL_IDS.SESSION_RESUME]: {
+          eventType: "SESSION_RESUME",
+          label: "Session Resume",
+        },
       };
       const shiftAction = shiftEventMap[btn.customId];
       if (shiftAction) {

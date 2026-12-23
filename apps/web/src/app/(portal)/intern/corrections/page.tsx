@@ -279,7 +279,7 @@ export default async function InternCorrectionsPage({
             }
             description={
               counts.all === 0
-                ? "When you submit a correction request via JOEY on Discord (or the upcoming web form in Phase 8B.3b), it will appear here."
+                ? "When you submit a correction request via Tokimori on Discord or the web form above, it will appear here."
                 : "None of your submitted correction requests currently match this status filter."
             }
             action={

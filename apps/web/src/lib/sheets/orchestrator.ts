@@ -4,6 +4,7 @@ import {
   DEFAULT_ATTENDANCE_POLICY,
   computeAllDailySummaries,
   computeInternshipProgress,
+  reconstructShiftSnapshot,
   validateSupervisorAdjustment,
   validateTimeIn,
   validateTimeOut,
@@ -19,6 +20,8 @@ import {
   type HolidayRepository,
   type InternshipProgress,
   type SessionSource,
+  type ShiftEvent,
+  type ShiftSnapshot,
   type SupervisorAdjustmentPatch,
   type UserRepository,
   type UserRole,
@@ -95,6 +98,7 @@ export class AttendanceDataService {
       auditLogs: AuditLogRepository;
       holidays: HolidayRepository;
       locks: WriteLockManager;
+      shiftEvents?: { listByIntern(internId: string): Promise<ShiftEvent[]> };
       policy?: AttendancePolicyConfig;
       generateId?: (prefix: string) => string;
     },
@@ -130,12 +134,34 @@ export class AttendanceDataService {
       });
     }
 
+    let shiftSnapshots: ShiftSnapshot[] | undefined;
+    if (this.deps.shiftEvents) {
+      try {
+        const events = await this.deps.shiftEvents.listByIntern(internId);
+        const byShift = new Map<string, ShiftEvent[]>();
+        for (const ev of events) {
+          const list = byShift.get(ev.shiftId) ?? [];
+          list.push(ev);
+          byShift.set(ev.shiftId, list);
+        }
+        const snaps: ShiftSnapshot[] = [];
+        for (const evs of byShift.values()) {
+          const snap = reconstructShiftSnapshot(evs, nowTimestamp);
+          if (snap) snaps.push(snap);
+        }
+        shiftSnapshots = snaps;
+      } catch {
+        // Legacy 8-tab sheets without Shift Events tab fall back cleanly
+      }
+    }
+
     const dailySummaries = computeAllDailySummaries({
       internId,
       sessions,
       holidays,
       policy: this.policy,
       recalculatedAt: nowTimestamp,
+      shiftSnapshots,
     });
 
     const progress = computeInternshipProgress({

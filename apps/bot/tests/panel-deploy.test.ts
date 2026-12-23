@@ -170,7 +170,7 @@ describe("Attendance Panel Deployment & Offline Bot Bootstrap", () => {
       parse: [],
       repliedUser: false,
     });
-    expect(ATTENDANCE_PANEL_TITLE).toBe("HIRAIYA · Intern Attendance Tracker");
+    expect(ATTENDANCE_PANEL_TITLE).toBe("Tokimori · 時守 — HIRAIYA Intern Attendance");
     await runtime.stop();
   });
 

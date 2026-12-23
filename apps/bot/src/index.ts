@@ -61,7 +61,7 @@ export function createBotRuntime(env: BotEnv) {
     });
   });
 
-  // Durable #intern-approval-requests notification poller (survives JOEY downtime)
+  // Durable #intern-approval-requests notification poller (survives Tokimori downtime)
   let approvalTimer: ReturnType<typeof setInterval> | null = null;
   const pollQueuedRegistrations = async () => {
     if (!env.DISCORD_APPROVAL_CHANNEL_ID || !client.isReady()) return;

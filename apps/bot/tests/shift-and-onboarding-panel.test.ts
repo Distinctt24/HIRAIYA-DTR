@@ -44,21 +44,23 @@ function mockBtn(overrides: Partial<BotButtonInteraction>): BotButtonInteraction
   return btn;
 }
 
-describe("JOEY 9-Action Flexible Shift Panel & Discord Onboarding Approval Workflow", () => {
-  it("renders all 9 attendance actions in 3 Discord-compliant ActionRows with native My DTR link", () => {
+describe("Tokimori 11-Action Flexible Shift Panel & Discord Onboarding Approval Workflow", () => {
+  it("renders all 11 attendance actions in 4 Discord-compliant ActionRows with native My DTR link", () => {
     const payload = buildAttendancePanelPayload("https://hiraiya-dtr-staging.vercel.app");
-    expect(payload.components).toHaveLength(3);
+    expect(payload.components).toHaveLength(4);
     const allButtons = payload.components.flatMap((row) => row.toJSON().components);
-    expect(allButtons).toHaveLength(9);
+    expect(allButtons).toHaveLength(11);
     const labels = allButtons.map((b) => ("label" in b ? b.label : ""));
     expect(labels).toEqual([
       "Time In",
       "Time Out",
-      "Break-Out",
-      "Break-In",
+      "My Progress",
+      "LB · 30m",
+      "B1 · 15m",
+      "B2 · 15m",
+      "Break In",
       "Session Pause",
       "Session Resume",
-      "My Progress",
       "Request Correction",
       "My DTR",
     ]);
@@ -88,11 +90,16 @@ describe("JOEY 9-Action Flexible Shift Panel & Discord Onboarding Approval Workf
           shiftId: "SHF-1",
           internId: "INT-001",
           attributionDate: "2026-12-23",
+          policyVersion: "TOKIMORI_FLEXIBLE_V2" as const,
           state: "ON_BREAK" as const,
           timeInTimestamp: "2026-12-23T21:00:00+08:00",
+          officialTimeInTimestamp: "2026-12-23T21:00:00+08:00",
           timeOutTimestamp: null,
+          officialTimeOutTimestamp: null,
           lastEventTimestamp: "2026-12-24T01:00:00+08:00",
           isOvernight: true,
+          awaitingOfficialStart: false,
+          secondsUntilOfficialStart: 0,
           requiresSupervisorApproval: false,
           activeWorkSeconds: 14_400,
           remainingWorkSeconds: 14_400,
@@ -100,6 +107,35 @@ describe("JOEY 9-Action Flexible Shift Panel & Discord Onboarding Approval Workf
           breakSeconds: 0,
           remainingBreakSeconds: 3_600,
           excessBreakSeconds: 0,
+          breaks: {
+            lbAllowanceSeconds: 1_800,
+            lbConsumedSeconds: 0,
+            lbRemainingSeconds: 1_800,
+            b1AllowanceSeconds: 900,
+            b1ConsumedSeconds: 0,
+            b1RemainingSeconds: 900,
+            b2AllowanceSeconds: 900,
+            b2ConsumedSeconds: 0,
+            b2RemainingSeconds: 900,
+            totalAllowanceSeconds: 3_600,
+            totalConsumedSeconds: 0,
+            totalRemainingSeconds: 3_600,
+            excessBreakSeconds: 0,
+          },
+          breakEligibility: {
+            b1Available: false,
+            b1Reason: "Already on break.",
+            b2Available: false,
+            b2Reason: "Already on break.",
+            lbAvailable: false,
+            lbReason: "Already on break.",
+            secondsUntilB1Unlock: 0,
+            secondsUntilLbUnlock: 0,
+          },
+          activeBreakType: "B1" as const,
+          activeOverflowBucket: "B1" as const,
+          activeBreakElapsedSeconds: 0,
+          activeBreakRemainingBeforeExcessSeconds: 1_800,
           pausedSeconds: 0,
           creditedSeconds: 14_400,
           renderedMinutes: 240,
@@ -117,15 +153,32 @@ describe("JOEY 9-Action Flexible Shift Panel & Discord Onboarding Approval Workf
       })),
     };
 
-    const btn = mockBtn({ id: "b1", customId: ATTENDANCE_PANEL_IDS.BREAK_OUT });
+    const btn = mockBtn({ id: "b1", customId: ATTENDANCE_PANEL_IDS.BREAK_1_OUT });
     await handleAttendanceInteraction(btn, {
       guildId: "GUILD-1",
       attendanceChannelId: "CHAN-ATT",
       apiClient: api,
     });
     const embed = (btn.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
-    expect(embed.title).toBe("Break Started · Work Timer Paused");
+    expect(embed.title).toBe("Break Started · Work Timer Frozen");
     expect(JSON.stringify(embed.fields)).toContain("04:00:00");
+
+    // B2 rejected when B1 still remains
+    (api.recordShiftEvent as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new BotApiError({
+        code: API_ERROR_CODES.BREAK_2_REQUIRES_BREAK_1,
+        message: "You must fully consume your Break 1 allowance before starting Break 2.",
+        statusCode: 409,
+      }),
+    );
+    const b2Btn = mockBtn({ id: "b2-reject", customId: ATTENDANCE_PANEL_IDS.BREAK_2_OUT });
+    await handleAttendanceInteraction(b2Btn, {
+      guildId: "GUILD-1",
+      attendanceChannelId: "CHAN-ATT",
+      apiClient: api,
+    });
+    const b2Err = (b2Btn.editReply as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.embeds[0].toJSON();
+    expect(b2Err.title).toBe("Break 2 Currently Unavailable");
 
     // HTTP 202 pending confirmation on Session Pause
     (api.recordShiftEvent as ReturnType<typeof vi.fn>).mockRejectedValueOnce(

@@ -8,6 +8,7 @@ import type {
   HolidayEntry,
   InternshipProgress,
   MonthlySummary,
+  ShiftSnapshot,
 } from "../types/index";
 import {
   attributeSessionSlices,
@@ -41,8 +42,27 @@ export function computeAllDailySummaries(params: {
   holidays: readonly Pick<HolidayEntry, "holidayDate" | "type">[];
   policy?: AttendancePolicyConfig;
   recalculatedAt: string;
+  /**
+   * Optional closed flexible-shift snapshots (`TOKIMORI_FLEXIBLE_V2`).
+   * For dates covered by v2 shifts, actual tracked break and pause accounting
+   * replaces the legacy automatic 1-hour daily break deduction so mixed legacy
+   * and v2 attendance is never double-deducted or double-counted.
+   */
+  shiftSnapshots?: readonly ShiftSnapshot[];
 }): DailySummary[] {
   const policy = params.policy ?? DEFAULT_ATTENDANCE_POLICY;
+
+  // Group closed TOKIMORI_FLEXIBLE_V2 shifts by attributionDate
+  const v2ShiftsByDate = new Map<string, ShiftSnapshot[]>();
+  if (params.shiftSnapshots) {
+    for (const snap of params.shiftSnapshots) {
+      if (snap.internId !== params.internId) continue;
+      if (snap.state !== "CLOSED" || snap.policyVersion !== "TOKIMORI_FLEXIBLE_V2") continue;
+      const list = v2ShiftsByDate.get(snap.attributionDate) ?? [];
+      list.push(snap);
+      v2ShiftsByDate.set(snap.attributionDate, list);
+    }
+  }
 
   interface DateBucket {
     creditedSlices: AttributedSessionSlice[];
@@ -126,8 +146,59 @@ export function computeAllDailySummaries(params: {
 
   return sortedDates.map((attendanceDate) => {
     const bucket = buckets.get(attendanceDate)!;
-    const totalRenderedMinutes = sumAttributedSlicesToMinutes(bucket.creditedSlices);
     const pendingRenderedMinutes = sumAttributedSlicesToMinutes(bucket.pendingSlices);
+    const v2Shifts = v2ShiftsByDate.get(attendanceDate);
+
+    // If this date is governed by TOKIMORI_FLEXIBLE_V2 shifts (no legacy sessions
+    // mixed on the same date, or all credited sessions match v2 shifts), use actual
+    // v2 active-work & break accounting with ZERO legacy 1-hour auto-deduction.
+    if (v2Shifts && v2Shifts.length > 0 && bucket.creditedSlices.length <= v2Shifts.length) {
+      let totalActiveWorkMinutes = 0;
+      let totalBreakMinutes = 0;
+      let totalExcessBreakMinutes = 0;
+      const remarks = [...bucket.remarks];
+
+      for (const sh of v2Shifts) {
+        totalActiveWorkMinutes += sh.renderedMinutes;
+        totalBreakMinutes += sh.breakMinutes;
+        totalExcessBreakMinutes += sh.excessBreakMinutes;
+        if (sh.isOvernight && !remarks.includes("Overnight Shift")) {
+          remarks.push("Overnight Shift");
+        }
+        if (sh.excessBreakMinutes > 0) {
+          const msg = `Excess Break — ${sh.excessBreakMinutes} minutes.`;
+          if (!remarks.includes(msg)) remarks.push(msg);
+        }
+      }
+
+      const creditedMinutes = Math.min(totalActiveWorkMinutes, policy.maxDailyCreditedMinutes);
+      const excessMinutes = Math.max(0, totalActiveWorkMinutes - policy.maxDailyCreditedMinutes);
+
+      return {
+        summaryId: `${params.internId}_${attendanceDate}`,
+        internId: params.internId,
+        attendanceDate,
+        monthKey: attendanceDate.slice(0, 7),
+        completedSessionCount: bucket.completedSessionIds.size,
+        pendingSessionCount: bucket.pendingSessionIds.size,
+        flaggedSessionCount: bucket.flaggedSessionIds.size,
+        rejectedSessionCount: bucket.rejectedSessionIds.size,
+        totalRenderedMinutes: totalActiveWorkMinutes,
+        pendingRenderedMinutes,
+        breakDeductionMinutes: totalBreakMinutes,
+        creditedMinutes,
+        excessMinutes,
+        isWeekend: isWeekendDate(attendanceDate),
+        isHoliday: isNonWorkingHoliday(attendanceDate, params.holidays),
+        dailyRemarks:
+          totalExcessBreakMinutes > 0 && remarks.length === 0
+            ? `Excess Break — ${totalExcessBreakMinutes} minutes.`
+            : remarks.join("; "),
+        recalculatedAt: params.recalculatedAt,
+      };
+    }
+
+    const totalRenderedMinutes = sumAttributedSlicesToMinutes(bucket.creditedSlices);
     const credit = calculateDailyCredit(totalRenderedMinutes, policy);
 
     return {

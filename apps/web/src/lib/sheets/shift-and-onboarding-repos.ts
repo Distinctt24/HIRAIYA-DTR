@@ -1,13 +1,21 @@
 import crypto from "node:crypto";
 import {
   API_ERROR_CODES,
+  ATTENDANCE_POLICY_VERSIONS,
+  CURRENT_SHIFT_POLICY_VERSION,
   SHEET_TABS,
   canReviewRegistrationRequest,
   getManilaDateKey,
+  isBreakOutEventType,
   isNonWorkingHoliday,
   isWeekendDate,
   reconstructShiftSnapshot,
+  resolveBreakTypeFromEvent,
+  roundAttendanceTimestampManila,
+  validateBreakEligibility,
   validateShiftTransition,
+  type AttendancePolicyVersion,
+  type BreakType,
   type HolidayEntry,
   type InternProfile,
   type RegistrationNotificationState,
@@ -30,11 +38,13 @@ import type { SheetsHolidayRepository, SheetsUserRepository } from "./repositori
 import { executeAdminUserMutation, type AdminMutationServices } from "./admin-mutations";
 
 // =============================================================================
-// 1. Shift Events Repository (Tab 9: Shift Events)
+// 1. Shift Events Repository (Tab 9: Shift Events — A:K base + L:N v2.1 additive)
 // =============================================================================
 
+const SHIFT_EVENTS_EXTENDED_RANGE = `'${SHEET_TABS.SHIFT_EVENTS}'!A:N`;
+
 function serializeShiftEvent(ev: ShiftEvent): string[] {
-  return [
+  const base = [
     escapeSpreadsheetCell(ev.eventId),
     escapeSpreadsheetCell(ev.shiftId),
     escapeSpreadsheetCell(ev.internId),
@@ -47,9 +57,30 @@ function serializeShiftEvent(ev: ShiftEvent): string[] {
     escapeSpreadsheetCell(ev.notes),
     ev.createdAt,
   ];
+  if (ev.officialTimestamp || ev.breakType || ev.policyVersion) {
+    return [
+      ...base,
+      ev.officialTimestamp ?? "",
+      ev.breakType ?? "",
+      ev.policyVersion ?? "",
+    ];
+  }
+  return base;
 }
 
 function deserializeShiftEvent(row: readonly string[]): ShiftEvent {
+  const rawOfficial = (row[11] ?? "").trim();
+  const rawBreak = (row[12] ?? "").trim();
+  const rawPolicy = (row[13] ?? "").trim();
+  const breakType: BreakType | null =
+    rawBreak === "LB" || rawBreak === "B1" || rawBreak === "B2" ? rawBreak : null;
+  const policyVersion: AttendancePolicyVersion | undefined =
+    rawPolicy === ATTENDANCE_POLICY_VERSIONS.TOKIMORI_FLEXIBLE_V2 ||
+    rawPolicy === ATTENDANCE_POLICY_VERSIONS.FLEXIBLE_SHIFT_V1 ||
+    rawPolicy === ATTENDANCE_POLICY_VERSIONS.LEGACY_FIXED_BREAK_V1
+      ? rawPolicy
+      : undefined;
+
   return {
     eventId: unescapeSpreadsheetCell(row[0]).trim(),
     shiftId: unescapeSpreadsheetCell(row[1]).trim(),
@@ -57,6 +88,9 @@ function deserializeShiftEvent(row: readonly string[]): ShiftEvent {
     attributionDate: (row[3] ?? "").trim(),
     eventType: (row[4] ?? "").trim() as ShiftEventType,
     eventTimestamp: (row[5] ?? "").trim(),
+    ...(rawOfficial ? { officialTimestamp: rawOfficial } : {}),
+    ...(breakType ? { breakType } : {}),
+    ...(policyVersion ? { policyVersion } : {}),
     resultingState: (row[6] ?? "").trim() as ShiftState,
     source: ((row[7] ?? "").trim() || "DISCORD") as SessionSource,
     idempotencyKey: unescapeSpreadsheetCell(row[8]).trim(),
@@ -69,7 +103,7 @@ export class SheetsShiftEventRepository {
   constructor(private readonly transport: SheetsTransport) {}
 
   public async listAll(): Promise<ShiftEvent[]> {
-    const rows = await this.transport.getValues(getTabFullRange(SHEET_TABS.SHIFT_EVENTS));
+    const rows = await this.transport.getValues(SHIFT_EVENTS_EXTENDED_RANGE);
     validateSheetHeaders(SHEET_TABS.SHIFT_EVENTS, rows[0]);
     const out: ShiftEvent[] = [];
     for (let i = 1; i < rows.length; i++) {
@@ -91,9 +125,11 @@ export class SheetsShiftEventRepository {
   }
 
   public async appendEvent(ev: ShiftEvent): Promise<ShiftEvent> {
-    const rows = await this.transport.getValues(getTabFullRange(SHEET_TABS.SHIFT_EVENTS));
+    const rows = await this.transport.getValues(SHIFT_EVENTS_EXTENDED_RANGE);
     validateSheetHeaders(SHEET_TABS.SHIFT_EVENTS, rows[0]);
-    await this.transport.appendRow(getTabFullRange(SHEET_TABS.SHIFT_EVENTS), serializeShiftEvent(ev));
+    const serialized = serializeShiftEvent(ev);
+    const range = serialized.length > 11 ? SHIFT_EVENTS_EXTENDED_RANGE : getTabFullRange(SHEET_TABS.SHIFT_EVENTS);
+    await this.transport.appendRow(range, serialized);
     return ev;
   }
 }
@@ -245,10 +281,100 @@ export class ShiftAttendanceService {
         }
       }
 
+      const policyVersion: AttendancePolicyVersion =
+        openSnap?.policyVersion ??
+        this.deps.policy?.policyVersion ??
+        CURRENT_SHIFT_POLICY_VERSION;
+      const isV2 = policyVersion === ATTENDANCE_POLICY_VERSIONS.TOKIMORI_FLEXIBLE_V2;
+      const resolvedBreakType = resolveBreakTypeFromEvent(input.eventType);
+
+      // Enforce TP-02 / TP-03 / TP-04 / TP-06 break eligibility server-side on v2 shifts
+      if (isV2 && isBreakOutEventType(input.eventType)) {
+        if (!openSnap) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES.NO_OPEN_SHIFT,
+            message: "No active shift found to start a break.",
+            statusCode: 409,
+          });
+        }
+        const effectiveBreakType: BreakType = resolvedBreakType ?? "B1";
+        const eligibility = validateBreakEligibility(openSnap, effectiveBreakType, this.deps.policy);
+        if (!eligibility.allowed) {
+          throw new SheetsDataError({
+            code: API_ERROR_CODES[eligibility.code],
+            message: eligibility.reason,
+            statusCode: 409,
+            details: {
+              breakType: effectiveBreakType,
+              activeWorkSeconds: openSnap.activeWorkSeconds,
+              breaks: openSnap.breaks,
+            },
+          });
+        }
+      }
+
+      // Compute official rounded timestamp for TIME_IN / TIME_OUT only (never breaks/pauses)
+      let officialTimestamp: string | null = null;
+      let attributionDate: string;
+
+      if (input.eventType === "TIME_IN") {
+        if (isV2) {
+          const roundedIn = roundAttendanceTimestampManila(input.nowTimestamp);
+          officialTimestamp = roundedIn.officialTimestamp;
+          attributionDate = roundedIn.officialDateKey;
+
+          // Prevent overlapping official shift intervals against previously closed v2 shifts
+          for (const prevEvs of byShift.values()) {
+            const prevSnap = reconstructShiftSnapshot(prevEvs, input.nowTimestamp, {
+              policy: this.deps.policy,
+            });
+            if (!prevSnap || prevSnap.state !== "CLOSED" || !prevSnap.officialTimeOutTimestamp) {
+              continue;
+            }
+            const prevStartMs = Date.parse(prevSnap.officialTimeInTimestamp);
+            const prevEndMs = Date.parse(prevSnap.officialTimeOutTimestamp);
+            if (
+              Number.isFinite(prevStartMs) &&
+              Number.isFinite(prevEndMs) &&
+              roundedIn.officialEpochMs >= prevStartMs &&
+              roundedIn.officialEpochMs < prevEndMs
+            ) {
+              throw new SheetsDataError({
+                code: API_ERROR_CODES.INVALID_ROUNDED_INTERVAL,
+                message:
+                  "Official rounded Time In overlaps a previously closed shift interval. Submit a correction request if an authorized adjustment is required.",
+                statusCode: 409,
+                details: { conflictingShiftId: prevSnap.shiftId, officialTimeIn: officialTimestamp },
+              });
+            }
+          }
+        } else {
+          attributionDate = getManilaDateKey(input.nowTimestamp);
+        }
+      } else if (input.eventType === "TIME_OUT") {
+        attributionDate = openSnap!.attributionDate;
+        if (isV2) {
+          const roundedOut = roundAttendanceTimestampManila(input.nowTimestamp);
+          officialTimestamp = roundedOut.officialTimestamp;
+          const officialInMs = Date.parse(openSnap!.officialTimeInTimestamp);
+          if (Number.isFinite(officialInMs) && roundedOut.officialEpochMs < officialInMs) {
+            throw new SheetsDataError({
+              code: API_ERROR_CODES.INVALID_ROUNDED_INTERVAL,
+              message:
+                "Official rounded Time Out precedes the shift's official rounded Time In. Wait until after your official shift start or submit a correction request.",
+              statusCode: 409,
+              details: {
+                officialTimeIn: openSnap!.officialTimeInTimestamp,
+                officialTimeOut: officialTimestamp,
+              },
+            });
+          }
+        }
+      } else {
+        attributionDate = openSnap!.attributionDate;
+      }
+
       const holidays: HolidayEntry[] = await this.deps.holidays.listAll();
-      const attributionDate = openSnap
-        ? openSnap.attributionDate
-        : getManilaDateKey(input.nowTimestamp);
       const isNonWorking =
         isWeekendDate(attributionDate) || isNonWorkingHoliday(attributionDate, holidays);
 
@@ -260,6 +386,9 @@ export class ShiftAttendanceService {
         attributionDate,
         eventType: input.eventType,
         eventTimestamp: input.nowTimestamp,
+        ...(officialTimestamp ? { officialTimestamp } : {}),
+        ...(resolvedBreakType ? { breakType: resolvedBreakType } : {}),
+        policyVersion,
         resultingState: transition.nextState,
         source: input.source ?? "DISCORD",
         idempotencyKey: input.idempotencyKey,

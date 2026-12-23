@@ -40,3 +40,19 @@
 |---|---|---|
 | **A-01** | **8th Tab: `Admin Audit Logs`** (`PROP-ARCH-01`) | **IMPLEMENTED & VERIFIED** (Phase 9E offline + Phase 10A live on `HIRAIYA DTR — TEST`) |
 | **A-02** | **Optimistic Concurrency & `POST` Create-Only / `PATCH` Update-Only** (`PROP-ARCH-02`, `PROP-ARCH-03`) | **IMPLEMENTED & VERIFIED** (Phase 9E & Phase 10A offline) |
+
+---
+
+## Developer-Confirmed Tokimori Policy v2 Requirements (`TP-01`–`TP-07` — Pending Formal HIRAIYA Management Sign-Off)
+
+These requirements govern the `TOKIMORI_FLEXIBLE_V2` development implementation in `packages/core/src/shift/shift-engine.ts`. They are **not** formal HIRAIYA management approval for official production DTR reporting (`M-01`–`M-12` and `S-01`–`S-04` remain open).
+
+| ID | Policy Rule | Status |
+|---|---|---|
+| **TP-01** | Eight-hour (`28,800s`) active work countdown is based on official rounded `TIME_IN` (Asia/Manila); actual & official timestamps are both preserved. | Developer-Confirmed (Pending Management Sign-Off) |
+| **TP-02** | Unused break allowance (`LB 30m`, `B1 15m`, `B2 15m`) remains available within the same shift. | Developer-Confirmed (Pending Management Sign-Off) |
+| **TP-03** | `B1` must be fully consumed before `B2` is available (`B1 → B2 → EXCESS`). | Developer-Confirmed (Pending Management Sign-Off) |
+| **TP-04** | Asymmetric overflow: `LB → B1 → B2 → EXCESS`; `B1`/`B2` overflow must **never** automatically consume `LB`. | Developer-Confirmed (Pending Management Sign-Off) |
+| **TP-05** | Excess break is documented as an attendance exception and excluded from active work once without additional punitive deduction (zero grace). | Developer-Confirmed (Pending Management Sign-Off) |
+| **TP-06** | Unlimited non-creditable `SESSION_PAUSE` / `SESSION_RESUME` cycles within an authorized shift (maximum shift span & forgotten Time Out remain pending management policy). | Developer-Confirmed (Pending Management Sign-Off) |
+| **TP-07** | Entire 15th minute is inclusive in Asia/Manila rounding (`:00–:15:59.999 → :00`, `:16–:44:59.999 → :30`, `:45–:59:59.999 → +1h:00`). | Developer-Confirmed (Pending Management Sign-Off) |

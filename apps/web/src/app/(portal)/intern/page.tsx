@@ -121,7 +121,7 @@ export default async function InternDashboardPage() {
         <LiveShiftTimerCard snapshot={openShift} serverGeneratedAtIso={serverNowIso} />
       )}
 
-      {/* 2. Current Attendance Status & Discord JOEY Guidance */}
+      {/* 2. Current Attendance Status & Discord Tokimori Guidance */}
       <section aria-labelledby="attendance-status-heading">
         <h2 id="attendance-status-heading" className="sr-only">
           Current Attendance Status
@@ -158,7 +158,7 @@ export default async function InternDashboardPage() {
                   {currentStatus.formattedStartManila}
                 </span>{" "}
                 (Asia/Manila). Click <strong>Time Out</strong> in the HIRAIYA Discord attendance
-                panel (JOEY) when you finish your session.
+                panel (Tokimori · 時守) when you finish your session.
               </p>
             </div>
           </AlertBanner>
@@ -188,11 +188,11 @@ export default async function InternDashboardPage() {
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="neutral">No Active Session</Badge>
-                  <span className="text-xs text-ink-muted">Attendance via Discord (JOEY)</span>
+                  <span className="text-xs text-ink-muted">Attendance via Discord (Tokimori)</span>
                 </div>
                 <p className="text-[13px] leading-relaxed text-ink-secondary">
                   Record your daily <strong>Time In</strong> and <strong>Time Out</strong> through
-                  the official HIRAIYA Discord attendance panel powered by <strong>JOEY</strong>.
+                  the official HIRAIYA Discord attendance panel powered by <strong>Tokimori (時守)</strong>.
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-ink-muted">
@@ -301,7 +301,7 @@ export default async function InternDashboardPage() {
         {recentDailySummaries.length === 0 ? (
           <EmptyState
             title="No completed attendance records yet"
-            description="Once you complete your first Time In and Time Out through JOEY on Discord, your authoritative daily summary will appear here."
+            description="Once you complete your first Time In and Time Out through Tokimori on Discord, your authoritative daily summary will appear here."
           />
         ) : (
           <TableContainer aria-label="Recent attendance daily summaries">

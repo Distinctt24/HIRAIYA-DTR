@@ -121,6 +121,7 @@ export async function runPcWriterMain(): Promise<void> {
     auditLogs,
     holidays,
     locks,
+    shiftEvents,
   });
   const shiftService = new ShiftAttendanceService({
     shiftEvents,

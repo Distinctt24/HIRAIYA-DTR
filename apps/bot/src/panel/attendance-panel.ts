@@ -15,6 +15,10 @@ import {
 export const ATTENDANCE_PANEL_IDS = {
   TIME_IN: "hiraiya:v1:attendance:time_in",
   TIME_OUT: "hiraiya:v1:attendance:time_out",
+  LUNCH_BREAK_OUT: "hiraiya:v1:attendance:lunch_break_out",
+  BREAK_1_OUT: "hiraiya:v1:attendance:break_1_out",
+  BREAK_2_OUT: "hiraiya:v1:attendance:break_2_out",
+  /** Legacy break-out custom ID retained for backward compatibility. */
   BREAK_OUT: "hiraiya:v1:attendance:break_out",
   BREAK_IN: "hiraiya:v1:attendance:break_in",
   SESSION_PAUSE: "hiraiya:v1:attendance:session_pause",
@@ -37,7 +41,8 @@ export const CORRECTION_MODAL_IDS = {
   REASON: "reason",
 } as const;
 
-export const ATTENDANCE_PANEL_TITLE = "HIRAIYA · Intern Attendance Tracker";
+export const ATTENDANCE_PANEL_TITLE = "Tokimori · 時守 — HIRAIYA Intern Attendance";
+export const LEGACY_ATTENDANCE_PANEL_TITLE = "HIRAIYA · Intern Attendance Tracker";
 
 /**
  * Application-level mention protection for all Discord.js client, panel,
@@ -71,11 +76,13 @@ export function buildTrustedMyDtrUrl(appBaseUrl: string): string {
 }
 
 /**
- * Pure builder for the #intern-attendance interactive panel containing all
- * nine documented actions arranged in three Discord-compliant ActionRows:
- * Row 1: Time In, Time Out, Break-Out, Break-In
- * Row 2: Session Pause, Session Resume, My Progress
- * Row 3: Request Correction, My DTR (native Link)
+ * Pure builder for the Tokimori (時守 · Keeper of Time) #intern-attendance
+ * interactive panel containing all eleven documented actions arranged in
+ * four Discord-compliant ActionRows:
+ * Row 1: Time In, Time Out, My Progress
+ * Row 2: LB · 30m, B1 · 15m, B2 · 15m, Break In
+ * Row 3: Session Pause, Session Resume
+ * Row 4: Request Correction, My DTR (native Link)
  */
 export function buildAttendancePanelPayload(appBaseUrl: string) {
   const myDtrUrl = buildTrustedMyDtrUrl(appBaseUrl);
@@ -84,16 +91,17 @@ export function buildAttendancePanelPayload(appBaseUrl: string) {
     .setColor(0x354d5c) // HIRAIYA Deep Slate
     .setTitle(ATTENDANCE_PANEL_TITLE)
     .setDescription(
-      "Record your flexible internship shift, manage breaks and session pauses, review your credited hours, or access your Daily Time Record (DTR).\n\n" +
+      "**Tokimori (時守 · Keeper of Time)** — Record your flexible internship shift, manage structured breaks and session pauses, review credited hours, or open your Daily Time Record (DTR).\n\n" +
         "**TESTING ENVIRONMENT**\n" +
         "This panel is for Team Takumi's system integration testing. Attendance recorded here is not an official internship attendance record.\n\n" +
-        "**Flexible Shift Rules (Asia/Manila · UTC+8)**\n" +
-        "• Standard shift target: **08:00:00** active work (`28,800s`) with a strict **01:00:00** (`3,600s`) unpaid break allowance, subject to management approval.\n" +
-        "• Use **Break-Out / Break-In** for breaks and **Session Pause / Session Resume** for non-creditable pauses.\n" +
-        "• Midnight never resets or deducts from an active shift; overnight shifts attribute to your original Time In date.\n" +
+        "**Attendance Policy (Asia/Manila · UTC+8)**\n" +
+        "• **8-Hour Flexible Shift:** Countdown (`08:00:00`) begins from your official rounded Time In (15th minute inclusive). Both actual and official timestamps are preserved.\n" +
+        "• **Structured Breaks (60m total, zero grace):** **B1 (15m)** unlocks after 1h active work; **B2 (15m)** unlocks after B1 is fully consumed; **LB (30m)** unlocks after 3h active work. Unused break allowance stays available within the same shift.\n" +
+        "• **Overflow Rules:** `LB → B1 → B2 → Excess`; `B1 → B2 → Excess` (short breaks never consume Lunch).\n" +
+        "• **Session Pause / Resume:** Non-creditable pauses stop work accumulation without consuming breaks. Midnight never resets an active shift (subject to management approval).\n" +
         "• All confirmations, live timer snapshots, and error notices are sent privately.",
     )
-    .setFooter({ text: "HIRAIYA Internal Operations · Team Takumi" });
+    .setFooter({ text: "Tokimori · 時守 (Keeper of Time) · HIRAIYA Team Takumi" });
 
   const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
@@ -105,16 +113,31 @@ export function buildAttendancePanelPayload(appBaseUrl: string) {
       .setLabel("Time Out")
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
-      .setCustomId(ATTENDANCE_PANEL_IDS.BREAK_OUT)
-      .setLabel("Break-Out")
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(ATTENDANCE_PANEL_IDS.BREAK_IN)
-      .setLabel("Break-In")
-      .setStyle(ButtonStyle.Success),
+      .setCustomId(ATTENDANCE_PANEL_IDS.MY_PROGRESS)
+      .setLabel("My Progress")
+      .setStyle(ButtonStyle.Secondary),
   );
 
   const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.LUNCH_BREAK_OUT)
+      .setLabel("LB · 30m")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.BREAK_1_OUT)
+      .setLabel("B1 · 15m")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.BREAK_2_OUT)
+      .setLabel("B2 · 15m")
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(ATTENDANCE_PANEL_IDS.BREAK_IN)
+      .setLabel("Break In")
+      .setStyle(ButtonStyle.Success),
+  );
+
+  const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(ATTENDANCE_PANEL_IDS.SESSION_PAUSE)
       .setLabel("Session Pause")
@@ -123,13 +146,9 @@ export function buildAttendancePanelPayload(appBaseUrl: string) {
       .setCustomId(ATTENDANCE_PANEL_IDS.SESSION_RESUME)
       .setLabel("Session Resume")
       .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(ATTENDANCE_PANEL_IDS.MY_PROGRESS)
-      .setLabel("My Progress")
-      .setStyle(ButtonStyle.Secondary),
   );
 
-  const row3 = new ActionRowBuilder<ButtonBuilder>().addComponents(
+  const row4 = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(ATTENDANCE_PANEL_IDS.REQUEST_CORRECTION)
       .setLabel("Request Correction")
@@ -142,8 +161,11 @@ export function buildAttendancePanelPayload(appBaseUrl: string) {
 
   return {
     embeds: [embed],
-    components: [row1, row2, row3],
-    allowedMentions: { parse: [...SAFE_ALLOWED_MENTIONS.parse], repliedUser: SAFE_ALLOWED_MENTIONS.repliedUser },
+    components: [row1, row2, row3, row4],
+    allowedMentions: {
+      parse: [...SAFE_ALLOWED_MENTIONS.parse],
+      repliedUser: SAFE_ALLOWED_MENTIONS.repliedUser,
+    },
   };
 }
 
@@ -173,11 +195,14 @@ export function buildRegistrationApprovalPayload(req: {
       { name: "Discord User ID", value: `\`${req.discordUserId}\``, inline: true },
       {
         name: "Matched Role ID(s)",
-        value: req.matchedRoleIds.length > 0 ? req.matchedRoleIds.map((r) => `\`${r}\``).join(", ") : "None",
+        value:
+          req.matchedRoleIds.length > 0
+            ? req.matchedRoleIds.map((r) => `\`${r}\``).join(", ")
+            : "None",
         inline: false,
       },
     )
-    .setFooter({ text: "HIRAIYA Onboarding · Authorized Reviewers Only" });
+    .setFooter({ text: "Tokimori · 時守 · HIRAIYA Onboarding · Authorized Reviewers Only" });
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
@@ -193,7 +218,10 @@ export function buildRegistrationApprovalPayload(req: {
   return {
     embeds: [embed],
     components: [row],
-    allowedMentions: { parse: [...SAFE_ALLOWED_MENTIONS.parse], repliedUser: SAFE_ALLOWED_MENTIONS.repliedUser },
+    allowedMentions: {
+      parse: [...SAFE_ALLOWED_MENTIONS.parse],
+      repliedUser: SAFE_ALLOWED_MENTIONS.repliedUser,
+    },
   };
 }
 

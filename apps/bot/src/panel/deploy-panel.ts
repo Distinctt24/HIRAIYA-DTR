@@ -2,6 +2,7 @@ import { PermissionFlagsBits } from "discord.js";
 import {
   ATTENDANCE_PANEL_IDS,
   ATTENDANCE_PANEL_TITLE,
+  LEGACY_ATTENDANCE_PANEL_TITLE,
   buildAttendancePanelPayload,
 } from "./attendance-panel";
 
@@ -46,7 +47,13 @@ export interface PanelDeployResult {
 
 function isHiraiyaAttendancePanel(msg: DeployableMessage, botUserId: string): boolean {
   if (msg.authorId !== botUserId) return false;
-  if (msg.embeds.some((e) => e.title === ATTENDANCE_PANEL_TITLE)) return true;
+  if (
+    msg.embeds.some(
+      (e) => e.title === ATTENDANCE_PANEL_TITLE || e.title === LEGACY_ATTENDANCE_PANEL_TITLE,
+    )
+  ) {
+    return true;
+  }
   if (msg.componentIds?.some((id) => id === ATTENDANCE_PANEL_IDS.TIME_IN)) return true;
   return false;
 }

@@ -44,6 +44,7 @@ export interface BotTimeInResponse {
   session: AttendanceSession;
   idempotentReplay: boolean;
   requiresSupervisorApproval: boolean;
+  shift?: ShiftSnapshot | null;
 }
 
 export interface BotTimeOutResponse {
@@ -51,6 +52,7 @@ export interface BotTimeOutResponse {
   dailySummaries: DailySummary[];
   progress: InternshipProgress;
   idempotentReplay: boolean;
+  shift?: ShiftSnapshot | null;
 }
 
 export interface BotProgressResponse {
@@ -152,7 +154,14 @@ export interface SharedAttendanceApiClient {
   timeOut(input: { discordUserId: string; idempotencyKey: string }): Promise<BotTimeOutResponse>;
   recordShiftEvent?(input: {
     discordUserId: string;
-    eventType: "BREAK_OUT" | "BREAK_IN" | "SESSION_PAUSE" | "SESSION_RESUME";
+    eventType:
+      | "BREAK_OUT"
+      | "LUNCH_BREAK_OUT"
+      | "BREAK_1_OUT"
+      | "BREAK_2_OUT"
+      | "BREAK_IN"
+      | "SESSION_PAUSE"
+      | "SESSION_RESUME";
     idempotencyKey: string;
   }): Promise<BotShiftEventResponse>;
   getProgress(discordUserId: string): Promise<BotProgressResponse>;
@@ -551,7 +560,14 @@ export class HttpSharedAttendanceApiClient implements SharedAttendanceApiClient 
 
   public async recordShiftEvent(input: {
     discordUserId: string;
-    eventType: "BREAK_OUT" | "BREAK_IN" | "SESSION_PAUSE" | "SESSION_RESUME";
+    eventType:
+      | "BREAK_OUT"
+      | "LUNCH_BREAK_OUT"
+      | "BREAK_1_OUT"
+      | "BREAK_2_OUT"
+      | "BREAK_IN"
+      | "SESSION_PAUSE"
+      | "SESSION_RESUME";
     idempotencyKey: string;
   }): Promise<BotShiftEventResponse> {
     return this.request<BotShiftEventResponse>({

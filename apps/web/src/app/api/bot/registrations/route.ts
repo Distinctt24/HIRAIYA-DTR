@@ -29,8 +29,8 @@ const BotRegistrationPostSchema = z.discriminatedUnion("action", [
 ]);
 
 /**
- * Signed JOEY endpoint to poll durably queued PENDING registration requests
- * (survives JOEY downtime without losing onboarding requests).
+ * Signed Tokimori endpoint to poll durably queued PENDING registration requests
+ * (survives Tokimori downtime without losing onboarding requests).
  * Returns privacy-safe metadata ONLY (no legal names, school details, or credentials).
  */
 export async function GET(request: Request) {
@@ -74,7 +74,7 @@ export async function GET(request: Request) {
 }
 
 /**
- * Signed JOEY endpoint for:
+ * Signed Tokimori endpoint for:
  * - `MARK_NOTIFIED`: records delivered Discord message ID for idempotent notification tracking.
  * - `REVIEW_DECISION`: records an Approve / Deny button click from `#intern-approval-requests`,
  *   re-verifying the reviewer's server-side `ONBOARDING_REVIEW` or `ADMIN` permission and
