@@ -262,14 +262,22 @@ export class SheetsUserRepository implements UserRepository {
     const items = await this.readAllIndexed();
     const existing = items.find((i) => i.record.internId === profile.internId);
     const serialized = serializeIntern(profile);
+    const touchesPermissionsCol =
+      serialized.length > 16 || Boolean(existing?.record.permissions?.length);
+    const rowValues = touchesPermissionsCol
+      ? [...serialized, ...(serialized.length < 17 ? [""] : [])]
+      : serialized;
 
     if (existing) {
-      await this.transport.updateRow(
-        getTabRowRange(SHEET_TABS.INTERNS, existing.rowNumber),
-        serialized,
-      );
+      const range = touchesPermissionsCol
+        ? `'${SHEET_TABS.INTERNS}'!A${existing.rowNumber}:Q${existing.rowNumber}`
+        : getTabRowRange(SHEET_TABS.INTERNS, existing.rowNumber);
+      await this.transport.updateRow(range, rowValues);
     } else {
-      await this.transport.appendRow(getTabFullRange(SHEET_TABS.INTERNS), serialized);
+      const range = touchesPermissionsCol
+        ? `'${SHEET_TABS.INTERNS}'!A:Q`
+        : getTabFullRange(SHEET_TABS.INTERNS);
+      await this.transport.appendRow(range, rowValues);
     }
     return profile;
   }

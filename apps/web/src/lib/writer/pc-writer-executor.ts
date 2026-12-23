@@ -372,7 +372,8 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
             statusCode: 503,
           });
         }
-        const parsed = ActivateApprovedInternSchema.safeParse(cmd.payload);
+        const { requestId: rawRequestId, ...profilePayload } = cmd.payload;
+        const parsed = ActivateApprovedInternSchema.safeParse(profilePayload);
         if (!parsed.success) {
           throw new SheetsDataError({
             code: API_ERROR_CODES.INCOMPLETE_PROFILE,
@@ -383,7 +384,7 @@ export function createPcWriterCommandExecutor(services: PcWriterExecutorServices
           });
         }
         const res = await services.onboardingService.activateApprovedIntern({
-          requestId: String(cmd.payload.requestId ?? ""),
+          requestId: String(rawRequestId ?? ""),
           actorUserId: actor.internId,
           ...parsed.data,
           idempotencyKey: cmd.idempotencyKey,
